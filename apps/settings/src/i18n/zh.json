@@ -405,5 +405,20 @@
   "startCatUtilities": "实用工具",
   "startCatOther": "其他",
   "startMenuCategoryHide": "隐藏",
-  "startMenuCategoryRestore": "恢复"
+  "startMenuCategoryRestore": "恢复",
+  "dockStatusTitle": "状态图标与顶部栏项目",
+  "dockStatusHint": "选择每个状态图标是留在顶部栏，还是移动到程序坞或屏幕角落。",
+  "dockPosMenuBar": "顶部栏",
+  "dockPosHidden": "隐藏",
+  "dockStatusControlCenter": "控制中心",
+  "dockStatusSound": "声音与音量合成器",
+  "dockStatusNetwork": "网络 / 以太网",
+  "dockStatusBluetooth": "蓝牙",
+  "dockStatusBattery": "电池",
+  "dockStatusNotifications": "通知",
+  "dockStatusSearch": "搜索",
+  "dockStatusTaskView": "任务视图",
+  "dockStatusWidgets": "小组件",
+  "runAsAdmin": "以管理员身份运行 Muelle",
+  "runAsAdminHint": "授予管理员权限，以便在任务管理器等提权应用中正常使用 Alt+Tab、Win+Tab 和程序坞。开启时会弹出 UAC 提示。"
 }

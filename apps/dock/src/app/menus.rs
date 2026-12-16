@@ -674,12 +674,23 @@ impl App {
                     items.push(MenuItem::Separator);
                 }
                 let jump_rows = items.len();
+                let app_fallback = self
+                    .windows
+                    .iter()
+                    .find(|w| windows.contains(&w.hwnd))
+                    .map(|w| crate::assets::fallback_name(&w.app_id))
+                    .unwrap_or_default();
                 for (index, &hwnd) in windows.iter().take(MENU_WINDOWS).enumerate() {
-                    let title = tracker::title(hwnd);
-                    if !title.is_empty() {
+                    let raw_title = tracker::title(hwnd);
+                    let display = if raw_title.is_empty() {
+                        app_fallback.as_str()
+                    } else {
+                        raw_title.as_str()
+                    };
+                    if !display.is_empty() {
                         items.push(MenuItem::action(
                             CMD_WINDOW + index as u32,
-                            shorten(&title, MENU_TITLE_CHARS).replace('&', "&&"),
+                            shorten(display, MENU_TITLE_CHARS).replace('&', "&&"),
                         ));
                     }
                 }
@@ -774,6 +785,9 @@ impl App {
         }
         if matches!(&target, MenuTarget::Clock) {
             return self.dock_clock_command(command);
+        }
+        if let MenuTarget::DockStatus(kind) = target {
+            return self.dock_status_command(kind, command);
         }
         let MenuTarget::Entry {
             id,

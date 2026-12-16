@@ -228,6 +228,8 @@ impl App {
         let workspaces_changed = config.show_other_workspaces != self.config.show_other_workspaces;
         let hide_hosts_changed =
             config.dock_hide_system_hosts != self.config.dock_hide_system_hosts;
+        let run_as_admin_changed = config.run_as_admin != self.config.run_as_admin;
+        let want_run_as_admin = config.run_as_admin;
         if config.dock_hide_system_hosts {
             let ignored: Vec<String> = self
                 .roster
@@ -274,6 +276,7 @@ impl App {
             self.config.alt_tab_custom && self.detailed.alt_tab.custom_enabled,
         );
         muelle_shell::winkey::set_win_tab_enabled(self.win_tab_active());
+        muelle_shell::winkey::set_shortcut_mask(self.win_shortcut_mask());
         self.sync_start_menu()?;
         self.sync_control_center()?;
         self.sync_accessory_widget()?;
@@ -286,6 +289,36 @@ impl App {
         if hiding_changed {
             // refresh has recomputed overlap for the new policy and geometry.
             self.hide_if_unused()?;
+        }
+        if run_as_admin_changed {
+            if let Ok(exe) = std::env::current_exe()
+                && muelle_shell::autostart::is_enabled()
+            {
+                let exe_str = exe.to_string_lossy().into_owned();
+                std::thread::Builder::new()
+                    .name("muelle-autostart-elev".into())
+                    .spawn(move || {
+                        let _ = muelle_shell::autostart::set_with_elevation(
+                            Some(&exe_str),
+                            want_run_as_admin,
+                        );
+                    })
+                    .ok();
+            }
+            if want_run_as_admin && !muelle_shell::elevation::is_current_process_elevated() {
+                if muelle_shell::elevation::relaunch_elevated(&["--elevated-handoff"]).is_ok() {
+                    super::lifecycle::request_quit();
+                } else {
+                    self.config.run_as_admin = false;
+                    let _ = muelle_config::update_preferences(
+                        &muelle_config::default_path(),
+                        serde_json::Map::from_iter([(
+                            "runAsAdmin".to_owned(),
+                            serde_json::Value::Bool(false),
+                        )]),
+                    );
+                }
+            }
         }
         self.sync_badge_visuals()?;
         self.render()
@@ -418,10 +451,22 @@ impl App {
     pub(super) fn apply_menu_bar_setting(&mut self) {
         self.sync_media_watch();
         let bar_hides = self.config.menu_bar_auto_hide || self.config.menu_bar_smart_hide;
+        let mut right_items = self.detailed.menubar.right_items;
+        let status_loc = self.config.dock_status_items;
+        right_items.control_center &= status_loc.control_center.is_in_menu_bar();
+        right_items.sound &= status_loc.sound.is_in_menu_bar();
+        right_items.network &= status_loc.network.is_in_menu_bar();
+        right_items.bluetooth &= status_loc.bluetooth.is_in_menu_bar();
+        right_items.battery &= status_loc.battery.is_in_menu_bar();
+        right_items.search &= status_loc.search.is_in_menu_bar();
+        right_items.task_view &= status_loc.task_view.is_in_menu_bar();
+        right_items.widgets &= status_loc.widgets.is_in_menu_bar();
+
         let widgets = MenuBarWidgets {
             island_style: self.config.menu_bar_island_style,
             island_hover_expand: self.config.menu_bar_island_hover_expand,
-            notifications: self.config.menu_bar_notifications,
+            notifications: self.config.menu_bar_notifications
+                && status_loc.notifications.is_in_menu_bar(),
             system_monitor: self.config.menu_bar_system_monitor,
             height_px: self.detailed.menubar.height_px,
             font_size_px: self.detailed.menubar.font_size_px,
@@ -440,7 +485,7 @@ impl App {
             hiding_opacity: bar_hides
                 .then_some(self.config.menu_bar_hiding_opacity)
                 .flatten(),
-            right_items: self.detailed.menubar.right_items,
+            right_items,
         };
         if !self.config.menu_bar {
             self.menubar = None;
@@ -487,6 +532,8 @@ impl App {
         }
         self.sync_menu_bar_displays();
         self.apply_edge_settings();
+        self.sync_fallback_status_watches();
+        self.sync_dock_status();
     }
 
     /// Copies of the menu bar on the other displays, when chosen; run again

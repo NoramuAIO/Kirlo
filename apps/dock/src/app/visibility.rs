@@ -112,6 +112,7 @@ impl App {
             && !self.start_hidden
             && !self.weather_holds_open()
             && !self.dock_clock_holds_open()
+            && !self.dock_status_holds_open()
             && let Some(pointer) = self.pointer_window_at_cursor()
         {
             let _ = self.adopt_card_hover(pointer);
@@ -121,6 +122,7 @@ impl App {
             && (self.mascot.is_some()
                 || self.weather_holds_open()
                 || self.dock_clock_holds_open()
+                || self.dock_status_holds_open()
                 || self.menu_open
                 || self.press.is_some()
                 || self.drag_over
@@ -298,7 +300,7 @@ impl App {
                 self.config.hides_automatically(),
                 self.hovering,
                 self.weather_holds_open(),
-                self.dock_clock_holds_open(),
+                self.dock_clock_holds_open() || self.dock_status_holds_open(),
                 self.slide.target,
             )
         {
@@ -556,6 +558,7 @@ impl App {
                 tracker::foreground_is_fullscreen(dock.screen)
             }
         });
+        let mut top_strip_for_front = None;
         if let Some(bar) = &mut self.menubar {
             // An auxiliary bar failure must not strand a hidden dock.
             if let Err(error) = bar.set_visible(!bar_fullscreen) {
@@ -592,6 +595,10 @@ impl App {
             // Runs when the bar is actively reserving space: keeps windows
             // below the visible bar without leaving a gap while hidden.
             let hiding_bar = self.config.menu_bar_auto_hide || self.config.menu_bar_smart_hide;
+            let front_mid = tracker::visible_rect(front).map(|r| POINT {
+                x: (r.left + r.right) / 2,
+                y: (r.top + r.bottom) / 2,
+            });
             for strip in bar.reserved_strips() {
                 if hiding_bar {
                     if let Some(pushed) = tracker::keep_below_tracked(front, strip) {
@@ -600,34 +607,39 @@ impl App {
                 } else {
                     tracker::keep_below(front, strip);
                 }
-                tracker::keep_maximized_below(front, strip);
+                if top_strip_for_front.is_none()
+                    && front_mid.is_some_and(|pt| (strip.left..strip.right).contains(&pt.x))
+                {
+                    top_strip_for_front = Some(strip);
+                }
             }
         }
-        if !self.config.hides_automatically() && !fullscreen {
-            if let Some(appbar) = &mut self.appbar
-                && let Some((edge, strip_rect, strip_screen)) = self.dock_clearance
-            {
-                let thickness = match edge {
-                    muelle_shell::appbar::Edge::Bottom => strip_rect.bottom - strip_rect.top,
-                    muelle_shell::appbar::Edge::Left
-                    | muelle_shell::appbar::Edge::Right
-                    | muelle_shell::appbar::Edge::Top => 0,
-                };
-                appbar.reserve(edge, strip_screen, thickness);
-            }
-            if let Some((edge, strip, screen)) = self.dock_clearance {
-                tracker::push_maximized_clear_of_dock(edge, strip, screen);
-            }
+        let dock_for_front = (!self.config.hides_automatically() && !fullscreen)
+            .then_some(self.dock_clearance)
+            .flatten();
+        if let Some((edge, strip_rect, strip_screen)) = dock_for_front
+            && let Some(appbar) = &mut self.appbar
+        {
+            let thickness = match edge {
+                muelle_shell::appbar::Edge::Bottom => strip_rect.bottom - strip_rect.top,
+                muelle_shell::appbar::Edge::Left
+                | muelle_shell::appbar::Edge::Right
+                | muelle_shell::appbar::Edge::Top => 0,
+            };
+            appbar.reserve(edge, strip_screen, thickness);
+        }
+        if top_strip_for_front.is_some() || dock_for_front.is_some() {
+            tracker::clamp_maximized_to_bars(front, top_strip_for_front, dock_for_front);
         }
         // Windows sometimes omits the shell event when a full-screen app
         // closes or switches desktops. Poll only while our UI is hidden.
-        // SAFETY: `self.input` is a live window on this UI thread.
         let prev_start_hidden = self.start_hidden;
         self.start_hidden = false;
+        // SAFETY: `self.visual` owns `FULLSCREEN_TIMER` (matching `on_win_event`).
         unsafe {
             if fullscreen || ((bar_fullscreen || mirror_fullscreen) && self.menubar.is_some()) {
                 SetTimer(
-                    Some(self.input),
+                    Some(self.visual),
                     FULLSCREEN_TIMER,
                     FULLSCREEN_RECHECK_MS,
                     None,
@@ -657,14 +669,30 @@ impl App {
                 self.fullscreen = previous;
                 return Err(error);
             }
+            if !fullscreen
+                && !self.config.hides_automatically()
+                && let Some((edge, strip_rect, strip_screen)) = self.dock_clearance
+            {
+                if let Some(appbar) = &mut self.appbar {
+                    let thickness = match edge {
+                        muelle_shell::appbar::Edge::Bottom => strip_rect.bottom - strip_rect.top,
+                        _ => 0,
+                    };
+                    appbar.reserve(edge, strip_screen, thickness);
+                }
+                tracker::push_maximized_clear_of_dock(edge, strip_rect, strip_screen);
+            }
             if !fullscreen && self.config.hides_automatically() {
                 edge_watch::retry_dock_monitors();
             }
         }
+        if !fullscreen && !self.config.hides_automatically() {
+            self.assert_dock_topmost();
+        }
         if !fullscreen && !self.start_hidden && (!bar_fullscreen || self.menubar.is_none()) {
-            // SAFETY: This UI thread owns the timer.
+            // SAFETY: This UI thread owns the timer on `self.visual`.
             unsafe {
-                let _ = KillTimer(Some(self.input), FULLSCREEN_TIMER);
+                let _ = KillTimer(Some(self.visual), FULLSCREEN_TIMER);
             }
         }
         self.update_smart_hiding()?;
@@ -690,6 +718,8 @@ impl App {
         }
         self.sync_companion();
         self.sync_weather();
+        self.sync_dock_clock();
+        self.sync_dock_status();
         Ok(())
     }
 
@@ -698,10 +728,39 @@ impl App {
             // Windows notifications may be missing or unreliable, so use them
             // only as a signal to recheck the state.
             ABN_FULLSCREENAPP => self.update_fullscreen(),
-            // The dock's own reservation can trigger this. The strip changes
-            // only with the screen or dock size, already handled by `refresh`.
-            _ => Ok(()),
+            _ => {
+                if self.work_area_drifted() {
+                    // SAFETY: Live UI window on this thread.
+                    unsafe {
+                        SetTimer(
+                            Some(self.input),
+                            super::REFRESH_TIMER,
+                            super::REFRESH_DELAY_MS,
+                            None,
+                        );
+                    }
+                }
+                Ok(())
+            }
         }
+    }
+
+    pub(super) fn work_area_drifted(&self) -> bool {
+        if self.fullscreen || self.config.hides_automatically() {
+            return false;
+        }
+        let Some((edge, strip_rect, strip_screen)) = self.dock_clearance else {
+            return false;
+        };
+        let thickness = match edge {
+            muelle_shell::appbar::Edge::Bottom => strip_rect.bottom - strip_rect.top,
+            _ => 0,
+        };
+        thickness > 0
+            && self
+                .appbar
+                .as_ref()
+                .is_some_and(|bar| !bar.matches_work_area(edge, strip_screen, thickness))
     }
 }
 

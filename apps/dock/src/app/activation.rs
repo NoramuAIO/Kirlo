@@ -698,6 +698,9 @@ impl App {
         #[cfg(feature = "recover-browser-z-order")]
         tracker::recover_browser_z_order(&self.windows, foreground);
         self.update_fullscreen()?;
+        if !self.fullscreen && !self.config.hides_automatically() {
+            self.assert_dock_topmost();
+        }
         if attention_changed {
             self.sync_badge_visuals()?;
         }
@@ -756,6 +759,7 @@ impl App {
         if self.config.dock_hide_system_hosts {
             windows.retain(|window| {
                 !tracker::is_dock_ignored_app(&window.app_id)
+                    || tracker::is_console_window(window.hwnd)
                     || self.roster.pinned().iter().any(|pin| pin == &window.app_id)
             });
         }

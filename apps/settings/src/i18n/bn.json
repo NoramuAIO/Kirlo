@@ -405,5 +405,20 @@
   "startCatUtilities": "ইউটিলিটি",
   "startCatOther": "অন্যান্য",
   "startMenuCategoryHide": "লুকান",
-  "startMenuCategoryRestore": "পুনরুদ্ধার করুন"
+  "startMenuCategoryRestore": "পুনরুদ্ধার করুন",
+  "dockStatusTitle": "স্ট্যাটাস আইকন ও মেনু বার আইটেম",
+  "dockStatusHint": "প্রতিটি আইকন উপরের মেনু বারে থাকবে নাকি ডক বা স্ক্রিনের কোণায় যাবে তা বেছে নিন।",
+  "dockPosMenuBar": "উপরের মেনু বার",
+  "dockPosHidden": "লুকানো",
+  "dockStatusControlCenter": "কন্ট্রোল সেন্টার",
+  "dockStatusSound": "শব্দ ও ভলিউম মিক্সার",
+  "dockStatusNetwork": "নেটওয়ার্ক / ইথারনেট",
+  "dockStatusBluetooth": "ব্লুটুথ",
+  "dockStatusBattery": "ব্যাটারি",
+  "dockStatusNotifications": "নোটিফিকেশন",
+  "dockStatusSearch": "অনুসন্ধান",
+  "dockStatusTaskView": "টাস্ক ভিউ",
+  "dockStatusWidgets": "উইজেট",
+  "runAsAdmin": "Muelle প্রশাসক হিসেবে চালান",
+  "runAsAdminHint": "Task Manager-এর মতো এলিভেটেড অ্যাপে Alt+Tab, Win+Tab এবং Dock কাজ করার জন্য অ্যাডমিন অনুমতি দেয়। চালু করলে UAC সম্মতি চাইবে।"
 }

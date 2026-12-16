@@ -26,6 +26,46 @@ impl App {
         self.config.win_tab_custom && self.detailed.win_tab.custom_enabled
     }
 
+    pub(super) fn win_shortcut_mask(&self) -> u32 {
+        use muelle_shell::winkey::{
+            SHORTCUT_CONTROL_CENTER, SHORTCUT_NOTIFICATIONS, SHORTCUT_SEARCH, SHORTCUT_SOUND_OUTPUT,
+        };
+        let mut mask = 0u32;
+        if self.config.menu_bar_control_center
+            && self.detailed.control_center.enabled
+            && self.detailed.menubar.replace_quick_settings
+        {
+            mask |= SHORTCUT_SOUND_OUTPUT | SHORTCUT_CONTROL_CENTER;
+        }
+        if self.config.menu_bar_notification_center {
+            mask |= SHORTCUT_NOTIFICATIONS;
+        }
+        if self.config.start_menu_custom {
+            mask |= SHORTCUT_SEARCH;
+        }
+        mask
+    }
+
+    pub(super) fn on_win_shortcut(&mut self, flag: u32) -> Result<()> {
+        use muelle_shell::winkey::{
+            SHORTCUT_CONTROL_CENTER, SHORTCUT_NOTIFICATIONS, SHORTCUT_SEARCH, SHORTCUT_SOUND_OUTPUT,
+        };
+        match flag {
+            SHORTCUT_SOUND_OUTPUT => {
+                self.toggle_control_center_on_page(crate::control_center::ControlPage::SoundOutput)
+            }
+            SHORTCUT_CONTROL_CENTER => {
+                self.toggle_control_center_on_page(crate::control_center::ControlPage::Main)
+            }
+            SHORTCUT_NOTIFICATIONS => {
+                let _ = self.open_notification_center_from_dock(None)?;
+                Ok(())
+            }
+            SHORTCUT_SEARCH => self.toggle_start_menu(),
+            _ => Ok(()),
+        }
+    }
+
     pub(super) fn toggle_task_view(&mut self) -> Result<()> {
         if !self.win_tab_active() {
             return Ok(());

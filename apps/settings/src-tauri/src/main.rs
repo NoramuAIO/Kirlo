@@ -332,8 +332,13 @@ async fn get_autostart() -> Result<bool, String> {
 async fn set_autostart(enabled: bool) -> Result<(), String> {
     let dock = dock_exe().map_err(|error| error.to_string())?;
     let target = enabled.then(|| dock.to_string_lossy().into_owned());
+    let run_as_admin = muelle_config::load(&muelle_config::default_path())
+        .ok()
+        .flatten()
+        .is_some_and(|cfg| cfg.run_as_admin);
     tauri::async_runtime::spawn_blocking(move || {
-        autostart::set(target.as_deref()).map_err(|error| error.to_string())
+        autostart::set_with_elevation(target.as_deref(), run_as_admin)
+            .map_err(|error| error.to_string())
     })
     .await
     .map_err(|error| error.to_string())?

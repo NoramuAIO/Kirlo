@@ -15,7 +15,12 @@ use muelle_shell::{
     system::{animations_enabled, primary_monitor},
     tracker,
 };
-use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::SetTimer};
+use windows::Win32::{
+    Foundation::RECT,
+    UI::WindowsAndMessaging::{
+        HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetTimer, SetWindowPos,
+    },
+};
 
 use crate::scene::{Drag, Frame, Scene, SceneInput, SlotContent, Theme};
 
@@ -150,6 +155,9 @@ impl App {
         if let Some(card) = &self.dock_clock.card {
             card.refresh_backdrops(&self.gfx)?;
         }
+        for card in self.dock_status.cards.iter().flatten() {
+            card.refresh_backdrops(&self.gfx)?;
+        }
         if let Some(popup) = &self.weather.popup {
             popup.refresh_backdrops(&self.gfx)?;
         }
@@ -207,6 +215,14 @@ impl App {
             .dock_monitor()
             .context("no se pudo consultar el monitor del dock")?;
         let edge = self.position();
+        let snap = self.dock_status_snapshot();
+        let scaled_icon = (self.config.icon_size as f32) * monitor.scale;
+        let status_lengths = crate::dock_status::slot_lengths(
+            self.config.dock_status_items,
+            snap,
+            scaled_icon,
+            monitor.scale,
+        );
         let key = StageKey {
             edge_gap: self.config.dock_edge_gap,
             screen: monitor.screen,
@@ -225,6 +241,8 @@ impl App {
             weather_pos: self.config.weather_position,
             dock_clock: self.config.dock_clock,
             dock_clock_pos: self.config.dock_clock_position,
+            status_items: self.config.dock_status_items,
+            status_lengths_bits: status_lengths.map(f32::to_bits),
             corner_radius_bits: self.detailed.dock.corner_radius_px.to_bits(),
             glass_opacity_bits: self.detailed.dock.glass_opacity.to_bits(),
             hiding_bg: self
@@ -296,6 +314,7 @@ impl App {
             weather_pos: key.weather_pos,
             clock: key.dock_clock,
             clock_pos: key.dock_clock_pos,
+            status_lengths: key.status_lengths_bits.map(f32::from_bits),
         };
         let make_layout = |metrics: &Metrics| {
             let mut dock = layout(&kinds, metrics);
@@ -340,10 +359,7 @@ impl App {
             (far_left_clear, far_right_clear) = corners_for(&metrics);
         }
         dock.width = dock.width.round();
-        let has_dock_right = (spec.weather
-            && spec.weather_pos == muelle_config::DockWidgetPosition::DockRight)
-            || (spec.clock && spec.clock_pos == muelle_config::DockWidgetPosition::DockRight);
-        if !has_dock_right {
+        if !spec.has_in_dock_right() {
             dock.elastic_width = dock.width;
         }
         dock.height = dock.height.round();
@@ -402,7 +418,7 @@ impl App {
         let strip = if self.config.hides_automatically() {
             0
         } else {
-            (dock.height + margin + px(FLOAT_MARGIN)) as i32
+            (dock.height + margin) as i32
         };
         // The resting dock's box on screen: across the edge it is as deep as
         // the layout is tall.
@@ -597,6 +613,7 @@ impl App {
             slide_distance: dock.height + margin + room,
             weather_place: None,
             clock_place: None,
+            status_places: [None; 4],
             layout: dock,
         };
         self.stage = Some(stage);
@@ -625,14 +642,16 @@ impl App {
             };
             appbar.reserve(side, reservation, bar_strip);
         }
-        let next_clearance = (!automatic && !self.fullscreen)
+        let next_clearance = (!automatic)
             .then(|| tracker::dock_strip_rect(side, screen, strip).map(|r| (side, r, screen)))
             .flatten();
         if self.dock_clearance != next_clearance {
             if let Some((old_edge, old_strip, old_screen)) = self.dock_clearance {
                 tracker::restore_maximized_at_dock(old_edge, old_strip, old_screen);
             }
-            if let Some((new_edge, new_strip, new_screen)) = next_clearance {
+            if !self.fullscreen
+                && let Some((new_edge, new_strip, new_screen)) = next_clearance
+            {
                 tracker::push_maximized_clear_of_dock(new_edge, new_strip, new_screen);
             }
             self.dock_clearance = next_clearance;
@@ -662,7 +681,41 @@ impl App {
         if let Some(card) = &self.dock_clock.card {
             card.raise();
         }
+        for card in self.dock_status.cards.iter().flatten() {
+            card.raise();
+        }
         Ok(())
+    }
+
+    pub(super) fn assert_dock_topmost(&self) {
+        if self.fullscreen || self.stage.is_none() {
+            return;
+        }
+        let raise = |hwnd| {
+            // SAFETY: Re-asserts TOPMOST z-order on live owned windows without focus/move.
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        };
+        raise(self.visual);
+        raise(self.input);
+        if let Some(card) = &self.weather.card {
+            card.raise();
+        }
+        if let Some(card) = &self.dock_clock.card {
+            card.raise();
+        }
+        for card in self.dock_status.cards.iter().flatten() {
+            card.raise();
+        }
     }
 
     pub(super) fn schedule_trim(&self) {
@@ -685,6 +738,7 @@ impl App {
         let Some(stage) = &mut self.stage else {
             self.sync_weather();
             self.sync_dock_clock();
+            self.sync_dock_status();
             return Ok(());
         };
         let mut state = magnify(
@@ -797,6 +851,12 @@ impl App {
             weather_pos: stage.key.weather_pos,
             clock: stage.key.dock_clock,
             clock_pos: stage.key.dock_clock_pos,
+            status_lengths: crate::dock_status::slot_lengths(
+                stage.key.status_items,
+                self.dock_status.last_snap,
+                stage.icon,
+                stage.scale,
+            ),
         };
         let (span_start, span_end, dock_origin_along) = if stage.frame.edge.is_vertical() {
             (
@@ -834,6 +894,7 @@ impl App {
         state.right += placed.extra_right;
         stage.weather_place = placed.weather;
         stage.clock_place = placed.clock;
+        stage.status_places = placed.status;
         stage.scene.apply(&Frame {
             state: &state,
             hovered: self.hovered.filter(|&index| {
@@ -869,6 +930,7 @@ impl App {
         }
         self.sync_weather();
         self.sync_dock_clock();
+        self.sync_dock_status();
         Ok(())
     }
 }

@@ -1,7 +1,9 @@
 //! UI Automation and Win32 bridge to Windows' native `ShellExperienceHost` /
 //! `ShellHost` toast banners and Notification Center actions.
 
-use std::time::Duration;
+use std::{sync::Mutex, time::Duration};
+
+static UIA_ACTION_LOCK: Mutex<()> = Mutex::new(());
 
 use windows::{
     Win32::{
@@ -418,9 +420,9 @@ fn with_uia<T>(f: impl FnOnce(&IUIAutomation) -> Option<T>) -> Option<T> {
     f(&uia)
 }
 
-fn invoke_element(element: &IUIAutomationElement) -> bool {
-    // SAFETY: Standard UIA pattern invocation on a button element; focuses and falls
-    // back across Toggle / LegacyIAccessible for WinUI 3 / XAML toast templates.
+fn invoke_element(element: &IUIAutomationElement, allow_focus: bool) -> bool {
+    // SAFETY: Standard UIA pattern invocation on a button element; focuses only
+    // for explicit user-triggered actions and falls back across Toggle / LegacyIAccessible.
     unsafe {
         if let Ok(pattern) =
             element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
@@ -428,7 +430,7 @@ fn invoke_element(element: &IUIAutomationElement) -> bool {
             if pattern.Invoke().is_ok() {
                 return true;
             }
-            if element.SetFocus().is_ok() && pattern.Invoke().is_ok() {
+            if allow_focus && element.SetFocus().is_ok() && pattern.Invoke().is_ok() {
                 return true;
             }
         }
@@ -506,7 +508,7 @@ pub(crate) fn suppress_native_toast_banner(
                     .iter()
                     .filter(|b| is_banner_close_entry(b, live_items))
                 {
-                    if invoke_element(&btn.element) {
+                    if invoke_element(&btn.element, false) {
                         dismissed = true;
                         round_acted = true;
                         acted = true;
@@ -745,7 +747,7 @@ fn try_clear_all_in_open_windows() -> bool {
                     || lower == "clear all notifications"
                     || lower == "tümünü temizle"
                     || lower == "bildirimleri temizle";
-                if is_clear && invoke_element(&btn.element) {
+                if is_clear && invoke_element(&btn.element, true) {
                     return Some(true);
                 }
             }
@@ -782,7 +784,7 @@ fn try_invoke_in_open_windows(item: &NotificationItem, action: Option<&ToastActi
             }
         }
         let (_, element) = best?;
-        Some(invoke_element(&element))
+        Some(invoke_element(&element, true))
     })
     .unwrap_or(false)
 }
@@ -806,6 +808,7 @@ pub(crate) fn invoke_toast_action(
     item: &NotificationItem,
     action: Option<&ToastActionButton>,
 ) -> bool {
+    let _guard = UIA_ACTION_LOCK.lock().ok();
     if let Some(btn) = action
         && btn.activation_type.eq_ignore_ascii_case("protocol")
         && !btn.arguments.trim().is_empty()
@@ -817,35 +820,41 @@ pub(crate) fn invoke_toast_action(
         return true;
     }
 
-    let is_live = item.is_alarm_like() || crate::notifications::is_item_live(item.id);
+    // Never flash Windows Action Center (Win+N) just to dismiss a normal non-alarm
+    // notification that Muelle already hides locally.
+    let needs_action_center = item.is_alarm_like() || action.is_some();
+    let is_live = needs_action_center
+        && (item.is_alarm_like() || crate::notifications::is_item_live(item.id));
     if is_live {
         let already_open = has_open_action_center();
-        if !already_open {
+        if !already_open && !crate::launcher::any_modifier_held() {
             crate::launcher::open_notifications();
         }
         let mut invoked = false;
         let mut expanded_tried = false;
-        for step in 0..20 {
-            std::thread::sleep(Duration::from_millis(45));
-            if try_invoke_in_open_windows(item, action) {
-                invoked = true;
-                std::thread::sleep(Duration::from_millis(60));
-                break;
-            }
-            if step == 3 && !expanded_tried {
-                expanded_tried = true;
-                if expand_collapsed_action_center_groups() {
-                    std::thread::sleep(Duration::from_millis(50));
-                    if try_invoke_in_open_windows(item, action) {
-                        invoked = true;
-                        std::thread::sleep(Duration::from_millis(60));
-                        break;
+        if already_open || !crate::launcher::any_modifier_held() {
+            for step in 0..20 {
+                std::thread::sleep(Duration::from_millis(45));
+                if try_invoke_in_open_windows(item, action) {
+                    invoked = true;
+                    std::thread::sleep(Duration::from_millis(60));
+                    break;
+                }
+                if step == 3 && !expanded_tried {
+                    expanded_tried = true;
+                    if expand_collapsed_action_center_groups() {
+                        std::thread::sleep(Duration::from_millis(50));
+                        if try_invoke_in_open_windows(item, action) {
+                            invoked = true;
+                            std::thread::sleep(Duration::from_millis(60));
+                            break;
+                        }
                     }
                 }
             }
-        }
-        if !already_open {
-            crate::launcher::dismiss_active_popup();
+            if !already_open {
+                crate::launcher::dismiss_active_popup();
+            }
         }
         if invoked {
             return true;
@@ -863,20 +872,23 @@ pub(crate) fn invoke_toast_action(
 }
 
 /// Dismisses live Windows alarms cleanly and clicks Windows Action Center's Clear All
-/// when live OS notifications are present.
+/// only when Action Center is already open or a live alarm still needs dismissal.
 pub(crate) fn clear_all_in_action_center(items: &[NotificationItem]) -> bool {
+    let _guard = UIA_ACTION_LOCK.lock().ok();
     let mut acted = false;
+    let mut open_alarm_dismissed = true;
     for item in items.iter().filter(|i| i.is_alarm_like()) {
         if try_invoke_in_open_windows(item, None) {
             acted = true;
+        } else if crate::notifications::is_item_live(item.id) {
+            open_alarm_dismissed = false;
         }
-    }
-    let has_live = !crate::notifications::load_live().is_empty();
-    if !has_live {
-        return acted;
     }
     if try_clear_all_in_open_windows() {
         return true;
+    }
+    if open_alarm_dismissed || crate::launcher::any_modifier_held() {
+        return acted;
     }
     let already_open = has_open_action_center();
     if !already_open {

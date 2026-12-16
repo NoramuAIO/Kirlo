@@ -22,6 +22,8 @@ pub(crate) use clock_widget::signal as dock_clock_signal;
 mod companion;
 pub(crate) use companion::companion_poke;
 mod control_center;
+mod dock_status;
+pub(crate) use dock_status::signal as dock_status_signal;
 mod drag;
 mod events;
 mod feedback;
@@ -173,6 +175,7 @@ const CONFIGS_CHANGED: u32 = WM_APP + 17;
 /// Low-level keyboard hook event driving custom Alt+Tab switcher.
 const ALT_TAB_KEY: u32 = WM_APP + 18;
 const WIN_TAB_KEY: u32 = WM_APP + 19;
+const WIN_SHORTCUT_KEY: u32 = WM_APP + 149;
 const CONFIGS_TIMER: usize = 25;
 const CONFIGS_DELAY_MS: u32 = 80;
 /// Shows the dock's window anyway if that word never comes.
@@ -563,6 +566,7 @@ impl PreviewOrder {
 enum MenuTarget {
     Weather,
     Clock,
+    DockStatus(crate::dock_status::StatusItemKind),
     Entry {
         id: String,
         role: Role,
@@ -656,6 +660,8 @@ struct StageKey {
     weather_pos: muelle_config::DockWidgetPosition,
     dock_clock: bool,
     dock_clock_pos: muelle_config::DockWidgetPosition,
+    status_items: muelle_config::DockStatusItemsConfig,
+    status_lengths_bits: [u32; 4],
     corner_radius_bits: u32,
     glass_opacity_bits: u32,
     hiding_bg: Option<[u8; 3]>,
@@ -693,6 +699,7 @@ struct Stage {
     layout: Layout,
     weather_place: Option<crate::weather::Placement>,
     clock_place: Option<crate::weather::Placement>,
+    status_places: [Option<crate::weather::Placement>; 4],
     magnifier: Magnifier,
     icon: f32,
     gap: f32,
@@ -898,6 +905,7 @@ pub(crate) struct App {
     accessory_widget: Option<crate::accessory_widget::AccessoryWidget>,
     alt_tab: Option<crate::alt_tab::AltTabSwitcher>,
     task_view: Option<crate::task_view::TaskView>,
+    popup_outside_watch: Option<crate::popup_dismiss::PopupOutsideClickWatch>,
     winkey_hook: Option<muelle_shell::winkey::WinkeyHook>,
     edge_watch: Option<EdgeWatch>,
     /// The display a hiding dock was last brought to by resting the pointer
@@ -928,6 +936,7 @@ pub(crate) struct App {
     companion: companion::State,
     weather: weather::State,
     dock_clock: clock_widget::State,
+    dock_status: dock_status::State,
     /// Charging and energy saver at the last power change.
     power_seen: Option<(Option<bool>, bool)>,
     /// When the charger act last played.
@@ -1014,7 +1023,11 @@ pub(crate) fn with_app_then(what: &str, action: impl FnOnce(&mut App) -> Result<
             ));
             return None;
         };
-        match app.as_mut().map(action) {
+        match app.as_mut().map(|app| {
+            let result = action(app);
+            app.sync_popup_outside_click_hook();
+            result
+        }) {
             Some(Ok(outside)) => outside,
             Some(Err(error)) => {
                 crate::recovery::graphics_error(&error);

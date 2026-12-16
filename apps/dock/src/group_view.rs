@@ -365,6 +365,10 @@ pub struct GroupView {
 }
 
 impl GroupView {
+    pub(crate) fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
     pub fn refresh_backdrops(&self, gfx: &Gfx) -> Result<()> {
         crate::cursor::set_zones(
             self.hwnd,

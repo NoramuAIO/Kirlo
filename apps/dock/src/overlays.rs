@@ -167,7 +167,7 @@ fn create_window() -> Option<HWND> {
                 ..Default::default()
             });
         });
-        CreateWindowExW(
+        let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             taskband::WINDOW_CLASS,
             None,
@@ -181,7 +181,10 @@ fn create_window() -> Option<HWND> {
             Some(instance.into()),
             None,
         )
-        .ok()
+        .ok()?;
+        let msgs: Vec<u32> = taskband::CALLS.collect();
+        muelle_shell::elevation::allow_uipi_messages(hwnd, &msgs);
+        Some(hwnd)
     }
 }
 

@@ -20,9 +20,11 @@ use windows::{
         },
         UI::{
             Input::KeyboardAndMouse::{
-                INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-                SendInput, VIRTUAL_KEY, VK_A, VK_B, VK_D, VK_ESCAPE, VK_LCONTROL, VK_LWIN, VK_N,
-                VK_S, VK_SPACE, VK_TAB, VK_V, VK_W,
+                GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+                KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
+                VIRTUAL_KEY, VK_A, VK_B, VK_CONTROL, VK_D, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
+                VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LWIN, VK_MENU, VK_N, VK_NEXT,
+                VK_PRIOR, VK_RIGHT, VK_RWIN, VK_S, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_V, VK_W,
             },
             Shell::{
                 Common::ITEMIDLIST, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
@@ -204,6 +206,33 @@ pub fn process_is_elevated(pid: u32) -> bool {
     }
 }
 
+fn is_extended_vk(vk: VIRTUAL_KEY) -> bool {
+    matches!(
+        vk,
+        VK_LWIN
+            | VK_RWIN
+            | VK_LEFT
+            | VK_RIGHT
+            | VK_UP
+            | VK_DOWN
+            | VK_HOME
+            | VK_END
+            | VK_INSERT
+            | VK_DELETE
+            | VK_PRIOR
+            | VK_NEXT
+    )
+}
+
+pub(crate) fn any_modifier_held() -> bool {
+    // SAFETY: Read-only key state checks.
+    unsafe {
+        GetAsyncKeyState(i32::from(VK_CONTROL.0)) < 0
+            || GetAsyncKeyState(i32::from(VK_MENU.0)) < 0
+            || GetAsyncKeyState(i32::from(VK_SHIFT.0)) < 0
+    }
+}
+
 /// Presses the given keys together and releases them.
 ///
 /// Windows drops simulated input aimed at a program running as administrator
@@ -219,15 +248,25 @@ fn tap(keys: &[VIRTUAL_KEY]) {
             }
         }
     }
-    let key = |vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: vk,
-                dwFlags: flags,
-                ..Default::default()
+    let key = |vk: VIRTUAL_KEY, base_flags: KEYBD_EVENT_FLAGS| {
+        // SAFETY: Read-only virtual-key scan mapping.
+        let scan = unsafe { MapVirtualKeyW(u32::from(vk.0), MAPVK_VK_TO_VSC) as u16 };
+        let flags = if is_extended_vk(vk) {
+            base_flags | KEYEVENTF_EXTENDEDKEY
+        } else {
+            base_flags
+        };
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: scan,
+                    dwFlags: flags,
+                    ..Default::default()
+                },
             },
-        },
+        }
     };
     let inputs: Vec<INPUT> = keys
         .iter()
@@ -260,9 +299,10 @@ pub fn open_notifications() {
     }
 }
 
-/// Sends `Escape` to close a transiently opened Windows shell flyout.
+/// Sends `Escape` to close a transiently opened Windows shell flyout only when
+/// that flyout still owns foreground and no modifier (`Ctrl`/`Alt`/`Shift`) is held.
 pub(crate) fn dismiss_active_popup() {
-    tap(&[VK_ESCAPE]);
+    let _ = flyouts::dismiss_current();
 }
 
 /// Windows Search, as the taskbar's search button: Win+S.

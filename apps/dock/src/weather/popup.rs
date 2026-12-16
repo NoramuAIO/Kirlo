@@ -173,9 +173,6 @@ impl Popup {
             self.previous = GetForegroundWindow();
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             let _ = SetForegroundWindow(self.hwnd);
-            if GetForegroundWindow() != self.hwnd {
-                return false;
-            }
             let _ = SetFocus(Some(self.hwnd));
         }
         crate::cursor::refresh(self.hwnd);

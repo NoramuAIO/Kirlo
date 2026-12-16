@@ -35,6 +35,16 @@ use super::{
     island::{available_panel, toggle_panel, usage_moment},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopupTriggerKind {
+    NotificationCenter,
+    ControlCenter,
+    AccessoryWidget,
+    HiddenIcons,
+    TaskView,
+    Search,
+}
+
 impl MenuBar {
     /// Privacy activity or the user's taskbar preferences changed.
     pub fn registry_changed(&mut self, gfx: &Gfx) -> Result<()> {
@@ -446,6 +456,44 @@ impl MenuBar {
         Some((screen, anchor_x, self.bounds.bottom))
     }
 
+    /// Identifies which popup-toggling status trigger sits at `screen_pt`, across primary and mirror bars.
+    pub fn popup_trigger_at(&self, screen_pt: POINT) -> Option<PopupTriggerKind> {
+        let check_bar = |bar: &MenuBar| -> Option<PopupTriggerKind> {
+            let x = (screen_pt.x - bar.bounds.left) as f32;
+            let y = (screen_pt.y - bar.bounds.top) as f32;
+            let width = (bar.bounds.right - bar.bounds.left) as f32;
+            let height = (bar.bounds.bottom - bar.bounds.top) as f32;
+            if x < 0.0 || x >= width || y < 0.0 || y >= height {
+                return None;
+            }
+            if bar.notification_center_anchor(x, y).is_some() {
+                return Some(PopupTriggerKind::NotificationCenter);
+            }
+            if bar.control_center_anchor(x, y).is_some() {
+                return Some(PopupTriggerKind::ControlCenter);
+            }
+            if bar.hidden_icons_anchor(x, y).is_some() {
+                return Some(PopupTriggerKind::HiddenIcons);
+            }
+            if bar.accessory_widget_anchor(x, y).is_some() {
+                return Some(PopupTriggerKind::AccessoryWidget);
+            }
+            if bar.task_view_anchor(x, y) {
+                return Some(PopupTriggerKind::TaskView);
+            }
+            if bar
+                .zones
+                .iter()
+                .find(|(left, right, _)| x >= *left && x < *right)
+                .is_some_and(|(_, _, action)| *action == Action::Search)
+            {
+                return Some(PopupTriggerKind::Search);
+            }
+            None
+        };
+        check_bar(self).or_else(|| self.mirrors.iter().find_map(check_bar))
+    }
+
     #[must_use]
     pub fn all_accessory_devices(&self) -> Vec<muelle_shell::accessories::Device> {
         self.accessories
@@ -498,6 +546,16 @@ impl MenuBar {
             battery_text,
             media,
         )
+    }
+
+    #[must_use]
+    pub fn status_snapshot(&self) -> crate::dock_status::StatusSnapshot {
+        crate::dock_status::StatusSnapshot {
+            network: self.status.network,
+            volume: self.status.volume,
+            bluetooth_on: self.status.bluetooth_on,
+            battery: self.look.as_ref().and_then(|look| look.battery),
+        }
     }
 
     pub fn set_control_center_volume(&mut self, percent: u8) -> Result<()> {

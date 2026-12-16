@@ -2,16 +2,17 @@
 //! bare Start-key taps to toggle Muelle's custom Start menu while preserving all
 //! `Win+<key>` system shortcuts (`Win+E`, `Win+R`, `Win+Tab`, `Win+Shift+S`, ...).
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU16, AtomicU32, Ordering};
 
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     System::LibraryLoader::GetModuleHandleW,
     UI::{
         Input::KeyboardAndMouse::{
-            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-            SendInput, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LMENU, VK_LWIN,
-            VK_MENU, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
+            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+            KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput,
+            VIRTUAL_KEY, VK_A, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LMENU, VK_LWIN, VK_MENU,
+            VK_N, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RWIN, VK_S, VK_SHIFT, VK_TAB, VK_UP, VK_V,
         },
         WindowsAndMessaging::{
             CallNextHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_INJECTED,
@@ -29,17 +30,26 @@ pub const ALT_TAB_NAV: usize = 2;
 pub const ALT_TAB_COMMIT: usize = 3;
 pub const ALT_TAB_CANCEL: usize = 4;
 
+pub const SHORTCUT_SOUND_OUTPUT: u32 = 1 << 0;
+pub const SHORTCUT_CONTROL_CENTER: u32 = 1 << 1;
+pub const SHORTCUT_NOTIFICATIONS: u32 = 1 << 2;
+pub const SHORTCUT_SEARCH: u32 = 1 << 3;
+
 static HOOK_HANDLE: AtomicIsize = AtomicIsize::new(0);
 static TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
 static TOGGLE_MSG: AtomicU32 = AtomicU32::new(0);
 static ALT_TAB_MSG: AtomicU32 = AtomicU32::new(0);
 static WIN_TAB_MSG: AtomicU32 = AtomicU32::new(0);
+static SHORTCUT_MSG: AtomicU32 = AtomicU32::new(0);
+static SHORTCUT_MASK: AtomicU32 = AtomicU32::new(0);
 static INTERCEPT_ENABLED: AtomicBool = AtomicBool::new(false);
 static ALT_TAB_ENABLED: AtomicBool = AtomicBool::new(false);
 static WIN_TAB_ENABLED: AtomicBool = AtomicBool::new(false);
 static ALT_TAB_ACTIVE: AtomicBool = AtomicBool::new(false);
-static WIN_DOWN: AtomicBool = AtomicBool::new(false);
+static LWIN_DOWN: AtomicBool = AtomicBool::new(false);
+static RWIN_DOWN: AtomicBool = AtomicBool::new(false);
 static COMBO_USED: AtomicBool = AtomicBool::new(false);
+static SWALLOWED_VK: AtomicU16 = AtomicU16::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AltTabOutcome {
@@ -132,9 +142,11 @@ pub fn configure_alt_tab(alt_tab_msg: u32, enabled: bool) {
 /// Enables or disables custom `Win+Tab` Task View interception at runtime.
 pub fn set_win_tab_enabled(enabled: bool) {
     WIN_TAB_ENABLED.store(enabled, Ordering::Release);
-    if !enabled && !INTERCEPT_ENABLED.load(Ordering::Acquire) {
-        WIN_DOWN.store(false, Ordering::Release);
-        COMBO_USED.store(false, Ordering::Release);
+    if !enabled
+        && !INTERCEPT_ENABLED.load(Ordering::Acquire)
+        && SHORTCUT_MASK.load(Ordering::Acquire) == 0
+    {
+        reset_win_state();
     }
 }
 
@@ -144,63 +156,180 @@ pub fn configure_win_tab(win_tab_msg: u32, enabled: bool) {
     set_win_tab_enabled(enabled);
 }
 
+/// Updates the enabled system shortcut interception bitmask (`SHORTCUT_*`).
+pub fn set_shortcut_mask(mask: u32) {
+    SHORTCUT_MASK.store(mask, Ordering::Release);
+    if mask == 0
+        && !INTERCEPT_ENABLED.load(Ordering::Acquire)
+        && !WIN_TAB_ENABLED.load(Ordering::Acquire)
+    {
+        reset_win_state();
+    }
+}
+
+/// Configures the system shortcut message and bitmask delivered via the hook.
+pub fn configure_shortcuts(shortcut_msg: u32, mask: u32) {
+    SHORTCUT_MSG.store(shortcut_msg, Ordering::Release);
+    set_shortcut_mask(mask);
+}
+
+fn reset_win_state() {
+    LWIN_DOWN.store(false, Ordering::Release);
+    RWIN_DOWN.store(false, Ordering::Release);
+    COMBO_USED.store(false, Ordering::Release);
+    SWALLOWED_VK.store(0, Ordering::Release);
+}
+
+/// Clears tracked modifier/Win states (e.g., on `WTS_SESSION_LOCK` / `WTS_SESSION_UNLOCK`).
+pub fn reset_state() {
+    reset_win_state();
+    ALT_TAB_ACTIVE.store(false, Ordering::Release);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WinAction {
     Pass,
-    SuppressAndToggle,
+    Swallow,
+    SuppressAndToggle(u16),
     SwallowAndPostWinTab,
+    SwallowAndPostShortcut(u32),
 }
 
 #[derive(Default)]
 struct WinKeyTracker {
     enabled: bool,
     win_tab_enabled: bool,
-    win_down: bool,
+    shortcut_mask: u32,
+    lwin_down: bool,
+    rwin_down: bool,
     combo_used: bool,
+    swallowed_vk: u16,
 }
 
 impl WinKeyTracker {
+    const fn any_win_down(&self) -> bool {
+        self.lwin_down || self.rwin_down
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Pure Win-key & shortcut transition evaluator covers modifier flags explicitly"
+    )]
     fn on_key(
         &mut self,
         vk: u16,
         is_down: bool,
         is_up: bool,
         injected: bool,
-        modifier_held: bool,
+        ctrl_held: bool,
+        alt_held: bool,
+        shift_held: bool,
+        physical_lwin_down: bool,
+        physical_rwin_down: bool,
     ) -> WinAction {
         if injected {
             return WinAction::Pass;
         }
-        if !self.enabled && !self.win_tab_enabled {
-            self.win_down = false;
+        if !self.enabled && !self.win_tab_enabled && self.shortcut_mask == 0 {
+            self.lwin_down = false;
+            self.rwin_down = false;
             self.combo_used = false;
+            self.swallowed_vk = 0;
             return WinAction::Pass;
         }
-        let is_win = vk == VK_LWIN.0 || vk == VK_RWIN.0;
-        if is_win {
+        if is_up && self.swallowed_vk != 0 && vk == self.swallowed_vk {
+            self.swallowed_vk = 0;
+            return WinAction::Swallow;
+        }
+        let any_mod = ctrl_held || alt_held || shift_held;
+        if vk == VK_LWIN.0 || vk == VK_RWIN.0 {
+            let is_left = vk == VK_LWIN.0;
             if is_down {
-                if !self.win_down {
-                    self.win_down = true;
-                    self.combo_used = modifier_held;
+                // Heal stale Win state left behind by Win+L, UAC, or elevated windows.
+                if is_left && !physical_rwin_down {
+                    self.rwin_down = false;
+                } else if !is_left && !physical_lwin_down {
+                    self.lwin_down = false;
+                }
+                let was_down = self.any_win_down();
+                if is_left {
+                    if !self.lwin_down {
+                        self.lwin_down = true;
+                        if !was_down {
+                            self.combo_used = any_mod;
+                        } else {
+                            self.combo_used = true;
+                        }
+                    }
+                } else if !self.rwin_down {
+                    self.rwin_down = true;
+                    if !was_down {
+                        self.combo_used = any_mod;
+                    } else {
+                        self.combo_used = true;
+                    }
                 }
                 return WinAction::Pass;
             }
             if is_up {
-                let lone = self.enabled && self.win_down && !self.combo_used;
-                self.win_down = false;
-                self.combo_used = false;
+                let held_this = if is_left {
+                    self.lwin_down
+                } else {
+                    self.rwin_down
+                };
+                if is_left {
+                    self.lwin_down = false;
+                } else {
+                    self.rwin_down = false;
+                }
+                let lone = self.enabled && held_this && !self.any_win_down() && !self.combo_used;
+                if !self.any_win_down() {
+                    self.combo_used = false;
+                }
                 return if lone {
-                    WinAction::SuppressAndToggle
+                    WinAction::SuppressAndToggle(vk)
                 } else {
                     WinAction::Pass
                 };
             }
             return WinAction::Pass;
         }
-        if self.win_down && is_down {
+        if self.any_win_down() && is_down {
+            // If Win was held before a key-down, heal any orphaned key if Win is physically up.
+            if !physical_lwin_down && !physical_rwin_down {
+                self.lwin_down = false;
+                self.rwin_down = false;
+                self.combo_used = false;
+                return WinAction::Pass;
+            }
             self.combo_used = true;
-            if self.win_tab_enabled && vk == VK_TAB.0 && !modifier_held {
+            if self.win_tab_enabled && vk == VK_TAB.0 && !any_mod {
+                self.swallowed_vk = vk;
                 return WinAction::SwallowAndPostWinTab;
+            }
+            if (self.shortcut_mask & SHORTCUT_SOUND_OUTPUT) != 0
+                && ctrl_held
+                && !alt_held
+                && !shift_held
+                && vk == VK_V.0
+            {
+                self.swallowed_vk = vk;
+                return WinAction::SwallowAndPostShortcut(SHORTCUT_SOUND_OUTPUT);
+            }
+            if !any_mod {
+                let flag = if (self.shortcut_mask & SHORTCUT_CONTROL_CENTER) != 0 && vk == VK_A.0 {
+                    Some(SHORTCUT_CONTROL_CENTER)
+                } else if (self.shortcut_mask & SHORTCUT_NOTIFICATIONS) != 0 && vk == VK_N.0 {
+                    Some(SHORTCUT_NOTIFICATIONS)
+                } else if (self.shortcut_mask & SHORTCUT_SEARCH) != 0 && vk == VK_S.0 {
+                    Some(SHORTCUT_SEARCH)
+                } else {
+                    None
+                };
+                if let Some(flag) = flag {
+                    self.swallowed_vk = vk;
+                    return WinAction::SwallowAndPostShortcut(flag);
+                }
             }
         }
         WinAction::Pass
@@ -210,9 +339,11 @@ impl WinKeyTracker {
 /// Enables or disables Windows-key interception at runtime (no hook reinstall needed).
 pub fn set_enabled(enabled: bool) {
     INTERCEPT_ENABLED.store(enabled, Ordering::Release);
-    if !enabled && !WIN_TAB_ENABLED.load(Ordering::Acquire) {
-        WIN_DOWN.store(false, Ordering::Release);
-        COMBO_USED.store(false, Ordering::Release);
+    if !enabled
+        && !WIN_TAB_ENABLED.load(Ordering::Acquire)
+        && SHORTCUT_MASK.load(Ordering::Acquire) == 0
+    {
+        reset_win_state();
     }
 }
 
@@ -249,15 +380,6 @@ impl Drop for WinkeyHook {
     }
 }
 
-fn modifier_held() -> bool {
-    // SAFETY: Read-only key state checks.
-    unsafe {
-        GetAsyncKeyState(i32::from(VK_CONTROL.0)) < 0
-            || GetAsyncKeyState(i32::from(VK_MENU.0)) < 0
-            || GetAsyncKeyState(i32::from(VK_SHIFT.0)) < 0
-    }
-}
-
 fn send_mask_key() {
     let inputs = [
         INPUT {
@@ -266,7 +388,7 @@ fn send_mask_key() {
                 ki: KEYBDINPUT {
                     wVk: VIRTUAL_KEY(VK_MASK_UNASSIGNED),
                     wScan: 0,
-                    dwFlags: Default::default(),
+                    dwFlags: KEYBD_EVENT_FLAGS(0),
                     time: 0,
                     dwExtraInfo: 0,
                 },
@@ -289,6 +411,52 @@ fn send_mask_key() {
     unsafe {
         let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
     }
+}
+
+/// Atomically emits `[0xE8 down, 0xE8 up, win_vk up]` while swallowing the raw
+/// `VK_LWIN`/`VK_RWIN` key-up so Explorer sees the mask strictly before `Win` up.
+fn send_masked_win_up(win_vk: u16) -> bool {
+    // SAFETY: Read-only virtual-key scan mapping and atomic keyboard input batch.
+    let win_scan = unsafe { MapVirtualKeyW(u32::from(win_vk), MAPVK_VK_TO_VSC) as u16 };
+    let inputs = [
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(VK_MASK_UNASSIGNED),
+                    wScan: 0,
+                    dwFlags: KEYBD_EVENT_FLAGS(0),
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        },
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(VK_MASK_UNASSIGNED),
+                    wScan: 0,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        },
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(win_vk),
+                    wScan: win_scan,
+                    dwFlags: KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        },
+    ];
+    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) == inputs.len() as u32 }
 }
 
 unsafe extern "system" fn low_level_keyboard_proc(
@@ -367,20 +535,41 @@ unsafe extern "system" fn low_level_keyboard_proc(
         AltTabOutcome::Pass => {}
     }
 
+    let (physical_lwin_down, physical_rwin_down) = unsafe {
+        (
+            GetAsyncKeyState(i32::from(VK_LWIN.0)) < 0,
+            GetAsyncKeyState(i32::from(VK_RWIN.0)) < 0,
+        )
+    };
     let mut state = WinKeyTracker {
         enabled: INTERCEPT_ENABLED.load(Ordering::Acquire),
         win_tab_enabled: WIN_TAB_ENABLED.load(Ordering::Acquire),
-        win_down: WIN_DOWN.load(Ordering::Acquire),
+        shortcut_mask: SHORTCUT_MASK.load(Ordering::Acquire),
+        lwin_down: LWIN_DOWN.load(Ordering::Acquire),
+        rwin_down: RWIN_DOWN.load(Ordering::Acquire),
         combo_used: COMBO_USED.load(Ordering::Acquire),
+        swallowed_vk: SWALLOWED_VK.load(Ordering::Acquire),
     };
-    let mod_held = if is_down { modifier_held() } else { false };
-    let action = state.on_key(kb.vkCode as u16, is_down, is_up, injected, mod_held);
-    WIN_DOWN.store(state.win_down, Ordering::Release);
+    let action = state.on_key(
+        kb.vkCode as u16,
+        is_down,
+        is_up,
+        injected,
+        ctrl_held,
+        alt_held,
+        shift_held,
+        physical_lwin_down,
+        physical_rwin_down,
+    );
+    LWIN_DOWN.store(state.lwin_down, Ordering::Release);
+    RWIN_DOWN.store(state.rwin_down, Ordering::Release);
     COMBO_USED.store(state.combo_used, Ordering::Release);
+    SWALLOWED_VK.store(state.swallowed_vk, Ordering::Release);
 
     match action {
-        WinAction::SuppressAndToggle => {
-            send_mask_key();
+        WinAction::Swallow => return LRESULT(1),
+        WinAction::SuppressAndToggle(win_vk) => {
+            let masked_atomically = send_masked_win_up(win_vk);
             let target = TARGET_HWND.load(Ordering::Acquire);
             let toggle_msg = TOGGLE_MSG.load(Ordering::Acquire);
             if target != 0 && toggle_msg != 0 {
@@ -393,6 +582,9 @@ unsafe extern "system" fn low_level_keyboard_proc(
                         LPARAM(0),
                     );
                 }
+            }
+            if masked_atomically {
+                return LRESULT(1);
             }
         }
         WinAction::SwallowAndPostWinTab => {
@@ -412,6 +604,23 @@ unsafe extern "system" fn low_level_keyboard_proc(
             }
             return LRESULT(1);
         }
+        WinAction::SwallowAndPostShortcut(flag) => {
+            send_mask_key();
+            let target = TARGET_HWND.load(Ordering::Acquire);
+            let shortcut_msg = SHORTCUT_MSG.load(Ordering::Acquire);
+            if target != 0 && shortcut_msg != 0 {
+                // SAFETY: Asynchronous shortcut toggle notification onto main UI loop.
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(target as *mut _)),
+                        shortcut_msg,
+                        WPARAM(flag as usize),
+                        LPARAM(0),
+                    );
+                }
+            }
+            return LRESULT(1);
+        }
         WinAction::Pass => {}
     }
     // Always forward key-up cleanly after mask injection so Windows never sticks the Win modifier.
@@ -421,9 +630,14 @@ unsafe extern "system" fn low_level_keyboard_proc(
 
 #[cfg(test)]
 mod tests {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LWIN, VK_RWIN};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        VK_A, VK_LWIN, VK_N, VK_RWIN, VK_S, VK_TAB, VK_V,
+    };
 
-    use super::{WinAction, WinKeyTracker};
+    use super::{
+        SHORTCUT_CONTROL_CENTER, SHORTCUT_NOTIFICATIONS, SHORTCUT_SEARCH, SHORTCUT_SOUND_OUTPUT,
+        WinAction, WinKeyTracker,
+    };
 
     #[test]
     fn winkey_state_machine_triggers_only_on_lone_win_tap() {
@@ -434,107 +648,321 @@ mod tests {
 
         // Bare Left-Win down then up triggers Muelle Start.
         assert_eq!(
-            tracker.on_key(VK_LWIN.0, true, false, false, false),
+            tracker.on_key(
+                VK_LWIN.0, true, false, false, false, false, false, true, false
+            ),
             WinAction::Pass
         );
         assert_eq!(
-            tracker.on_key(VK_LWIN.0, false, true, false, false),
-            WinAction::SuppressAndToggle
+            tracker.on_key(
+                VK_LWIN.0, false, true, false, false, false, false, false, false
+            ),
+            WinAction::SuppressAndToggle(VK_LWIN.0)
         );
 
         // Bare Right-Win tap also triggers Muelle Start.
         assert_eq!(
-            tracker.on_key(VK_RWIN.0, true, false, false, false),
+            tracker.on_key(
+                VK_RWIN.0, true, false, false, false, false, false, false, true
+            ),
             WinAction::Pass
         );
         assert_eq!(
-            tracker.on_key(VK_RWIN.0, false, true, false, false),
-            WinAction::SuppressAndToggle
+            tracker.on_key(
+                VK_RWIN.0, false, true, false, false, false, false, false, false
+            ),
+            WinAction::SuppressAndToggle(VK_RWIN.0)
         );
 
         // Win + E shortcut must NOT trigger Start.
         assert_eq!(
-            tracker.on_key(VK_LWIN.0, true, false, false, false),
+            tracker.on_key(
+                VK_LWIN.0, true, false, false, false, false, false, true, false
+            ),
             WinAction::Pass
         );
         assert_eq!(
-            tracker.on_key(u16::from(b'E'), true, false, false, false),
+            tracker.on_key(
+                u16::from(b'E'),
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                true,
+                false
+            ),
             WinAction::Pass
         );
         assert_eq!(
-            tracker.on_key(u16::from(b'E'), false, true, false, false),
+            tracker.on_key(
+                u16::from(b'E'),
+                false,
+                true,
+                false,
+                false,
+                false,
+                false,
+                true,
+                false
+            ),
             WinAction::Pass
         );
         assert_eq!(
-            tracker.on_key(VK_LWIN.0, false, true, false, false),
+            tracker.on_key(
+                VK_LWIN.0, false, true, false, false, false, false, false, false
+            ),
             WinAction::Pass
         );
 
         // Ctrl+Win or Shift+Win held before Win down passes through.
         assert_eq!(
-            tracker.on_key(VK_LWIN.0, true, false, false, true),
+            tracker.on_key(
+                VK_LWIN.0, true, false, false, true, false, false, true, false
+            ),
             WinAction::Pass
         );
         assert_eq!(
-            tracker.on_key(VK_LWIN.0, false, true, false, false),
+            tracker.on_key(
+                VK_LWIN.0, false, true, false, false, false, false, false, false
+            ),
+            WinAction::Pass
+        );
+
+        // Holding LWIN + RWIN as a chord counts as a combo and never double-fires.
+        assert_eq!(
+            tracker.on_key(
+                VK_LWIN.0, true, false, false, false, false, false, true, false
+            ),
+            WinAction::Pass
+        );
+        assert_eq!(
+            tracker.on_key(
+                VK_RWIN.0, true, false, false, false, false, false, true, true
+            ),
+            WinAction::Pass
+        );
+        assert_eq!(
+            tracker.on_key(
+                VK_LWIN.0, false, true, false, false, false, false, false, true
+            ),
+            WinAction::Pass
+        );
+        assert_eq!(
+            tracker.on_key(
+                VK_RWIN.0, false, true, false, false, false, false, false, false
+            ),
             WinAction::Pass
         );
 
         // Injected events and disabled tracker pass cleanly.
         assert_eq!(
-            tracker.on_key(VK_LWIN.0, true, false, true, false),
+            tracker.on_key(
+                VK_LWIN.0, true, false, true, false, false, false, true, false
+            ),
             WinAction::Pass
         );
         tracker.enabled = false;
         assert_eq!(
-            tracker.on_key(VK_LWIN.0, true, false, false, false),
+            tracker.on_key(
+                VK_LWIN.0, true, false, false, false, false, false, true, false
+            ),
             WinAction::Pass
         );
         assert_eq!(
-            tracker.on_key(VK_LWIN.0, false, true, false, false),
+            tracker.on_key(
+                VK_LWIN.0, false, true, false, false, false, false, false, false
+            ),
             WinAction::Pass
         );
     }
 
     #[test]
-    fn win_tab_intercepts_when_enabled_without_triggering_start() {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LWIN, VK_TAB};
-
+    fn win_tab_and_system_shortcuts_intercept_cleanly_without_triggering_start() {
         let mut tracker = WinKeyTracker {
             enabled: true,
             win_tab_enabled: true,
+            shortcut_mask: SHORTCUT_SOUND_OUTPUT
+                | SHORTCUT_CONTROL_CENTER
+                | SHORTCUT_NOTIFICATIONS
+                | SHORTCUT_SEARCH,
             ..Default::default()
         };
         assert_eq!(
-            tracker.on_key(VK_LWIN.0, true, false, false, false),
+            tracker.on_key(
+                VK_LWIN.0, true, false, false, false, false, false, true, false
+            ),
             WinAction::Pass
         );
         assert_eq!(
-            tracker.on_key(VK_TAB.0, true, false, false, false),
+            tracker.on_key(
+                VK_TAB.0, true, false, false, false, false, false, true, false
+            ),
             WinAction::SwallowAndPostWinTab
         );
         assert_eq!(
-            tracker.on_key(VK_TAB.0, false, true, false, false),
-            WinAction::Pass
+            tracker.on_key(
+                VK_TAB.0, false, true, false, false, false, false, true, false
+            ),
+            WinAction::Swallow
         );
         // Releasing Win after Win+Tab must not toggle Start Menu.
         assert_eq!(
-            tracker.on_key(VK_LWIN.0, false, true, false, false),
+            tracker.on_key(
+                VK_LWIN.0, false, true, false, false, false, false, false, false
+            ),
             WinAction::Pass
         );
 
-        // Ctrl+Win+Tab or modifier held does not hijack.
+        // Ctrl+Win+V intercepts Sound Output while bare Win+V (Clipboard) passes through.
         assert_eq!(
-            tracker.on_key(VK_LWIN.0, true, false, false, false),
+            tracker.on_key(
+                VK_LWIN.0, true, false, false, true, false, false, true, false
+            ),
             WinAction::Pass
         );
         assert_eq!(
-            tracker.on_key(VK_TAB.0, true, false, false, true),
+            tracker.on_key(VK_V.0, true, false, false, true, false, false, true, false),
+            WinAction::SwallowAndPostShortcut(SHORTCUT_SOUND_OUTPUT)
+        );
+        assert_eq!(
+            tracker.on_key(VK_V.0, false, true, false, true, false, false, true, false),
+            WinAction::Swallow
+        );
+        assert_eq!(
+            tracker.on_key(
+                VK_LWIN.0, false, true, false, false, false, false, false, false
+            ),
+            WinAction::Pass
+        );
+
+        assert_eq!(
+            tracker.on_key(
+                VK_LWIN.0, true, false, false, false, false, false, true, false
+            ),
             WinAction::Pass
         );
         assert_eq!(
-            tracker.on_key(VK_LWIN.0, false, true, false, false),
+            tracker.on_key(VK_V.0, true, false, false, false, false, false, true, false),
             WinAction::Pass
+        );
+        assert_eq!(
+            tracker.on_key(
+                VK_LWIN.0, false, true, false, false, false, false, false, false
+            ),
+            WinAction::Pass
+        );
+
+        // Win+A, Win+N, Win+S intercept cleanly without trailing Start.
+        for (vk, expected) in [
+            (VK_A.0, SHORTCUT_CONTROL_CENTER),
+            (VK_N.0, SHORTCUT_NOTIFICATIONS),
+            (VK_S.0, SHORTCUT_SEARCH),
+        ] {
+            assert_eq!(
+                tracker.on_key(
+                    VK_LWIN.0, true, false, false, false, false, false, true, false
+                ),
+                WinAction::Pass
+            );
+            assert_eq!(
+                tracker.on_key(vk, true, false, false, false, false, false, true, false),
+                WinAction::SwallowAndPostShortcut(expected)
+            );
+            assert_eq!(
+                tracker.on_key(vk, false, true, false, false, false, false, true, false),
+                WinAction::Swallow
+            );
+            assert_eq!(
+                tracker.on_key(
+                    VK_LWIN.0, false, true, false, false, false, false, false, false
+                ),
+                WinAction::Pass
+            );
+        }
+
+        // Ctrl+Win+Tab does not hijack.
+        assert_eq!(
+            tracker.on_key(
+                VK_LWIN.0, true, false, false, false, false, false, true, false
+            ),
+            WinAction::Pass
+        );
+        assert_eq!(
+            tracker.on_key(
+                VK_TAB.0, true, false, false, true, false, false, true, false
+            ),
+            WinAction::Pass
+        );
+        assert_eq!(
+            tracker.on_key(
+                VK_LWIN.0, false, true, false, false, false, false, false, false
+            ),
+            WinAction::Pass
+        );
+    }
+
+    #[test]
+    fn lock_screen_desync_heals_on_next_bare_win_tap() {
+        let mut tracker = WinKeyTracker {
+            enabled: true,
+            ..Default::default()
+        };
+        // Simulate Win+L where Win+L key-ups were lost on the Secure Desktop.
+        assert_eq!(
+            tracker.on_key(
+                VK_LWIN.0, true, false, false, false, false, false, true, false
+            ),
+            WinAction::Pass
+        );
+        assert_eq!(
+            tracker.on_key(
+                u16::from(b'L'),
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                true,
+                false
+            ),
+            WinAction::Pass
+        );
+        assert!(tracker.lwin_down);
+        assert!(tracker.combo_used);
+
+        // Next bare key with physical Win up heals stuck state cleanly.
+        assert_eq!(
+            tracker.on_key(
+                u16::from(b'A'),
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false
+            ),
+            WinAction::Pass
+        );
+        assert!(!tracker.lwin_down);
+        assert!(!tracker.combo_used);
+
+        // Bare Win tap now triggers Start normally.
+        assert_eq!(
+            tracker.on_key(
+                VK_LWIN.0, true, false, false, false, false, false, true, false
+            ),
+            WinAction::Pass
+        );
+        assert_eq!(
+            tracker.on_key(
+                VK_LWIN.0, false, true, false, false, false, false, false, false
+            ),
+            WinAction::SuppressAndToggle(VK_LWIN.0)
         );
     }
 

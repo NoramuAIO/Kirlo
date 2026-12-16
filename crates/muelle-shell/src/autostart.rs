@@ -51,15 +51,20 @@ const MARKER_VALUE: PCWSTR = w!("Autostart");
 
 /// Starts `exe` at every sign-in, or stops doing so (`None`).
 pub fn set(exe: Option<&str>) -> windows::core::Result<()> {
-    let sid = user_sid()?;
-    let _lock = ConfigurationLock::acquire(&sid)?;
-    set_locked(exe, &sid)
+    set_with_elevation(exe, false)
 }
 
-fn set_locked(exe: Option<&str>, sid: &str) -> windows::core::Result<()> {
+/// Starts `exe` at every sign-in with either standard or highest-available privileges.
+pub fn set_with_elevation(exe: Option<&str>, elevated: bool) -> windows::core::Result<()> {
+    let sid = user_sid()?;
+    let _lock = ConfigurationLock::acquire(&sid)?;
+    set_locked(exe, &sid, elevated)
+}
+
+fn set_locked(exe: Option<&str>, sid: &str, elevated: bool) -> windows::core::Result<()> {
     match exe {
         Some(exe) => {
-            if let Err(error) = register_task(exe, sid) {
+            if let Err(error) = register_task(exe, sid, elevated) {
                 crate::log::line(&format!(
                     "inicio automático: tarea no disponible, se usa Run: {error}"
                 ));
@@ -142,7 +147,7 @@ fn migrate_inner() -> windows::core::Result<()> {
     if migratable {
         // Reread under the same cross-process lock used by Settings. A
         // concurrent disable cannot be undone by an older migration read.
-        set_locked(Some(&exe), &sid)?;
+        set_locked(Some(&exe), &sid, false)?;
     }
     Ok(())
 }
@@ -392,8 +397,8 @@ fn with_tasks<T>(
     }
 }
 
-fn register_task(exe: &str, sid: &str) -> windows::core::Result<()> {
-    let xml = BSTR::from(task_xml(sid, exe));
+fn register_task(exe: &str, sid: &str, elevated: bool) -> windows::core::Result<()> {
+    let xml = BSTR::from(task_xml(sid, exe, elevated));
     with_tasks(|folder| {
         let none = VARIANT::default();
         // SAFETY: All arguments live through the call.
@@ -449,12 +454,17 @@ fn delete_matching_legacy_task(folder: &ITaskFolder, sid: &str) -> windows::core
     Ok(())
 }
 
-/// The task: at this user's sign-in, run `exe` as them, without admin rights,
-/// at normal priority (tasks default to below normal), on battery too, with
-/// no time limit.
-fn task_xml(user: &str, exe: &str) -> String {
+/// The task: at this user's sign-in, run `exe` as them, either with least
+/// privilege or highest available privileges, at normal priority (tasks default
+/// to below normal), on battery too, with no time limit.
+fn task_xml(user: &str, exe: &str, elevated: bool) -> String {
     let user = escape(user);
     let exe = escape(exe);
+    let run_level = if elevated {
+        "HighestAvailable"
+    } else {
+        "LeastPrivilege"
+    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -472,7 +482,7 @@ fn task_xml(user: &str, exe: &str) -> String {
     <Principal id="Author">
       <UserId>{user}</UserId>
       <LogonType>InteractiveToken</LogonType>
-      <RunLevel>LeastPrivilege</RunLevel>
+      <RunLevel>{run_level}</RunLevel>
     </Principal>
   </Principals>
   <Settings>
@@ -614,7 +624,7 @@ mod tests {
 
     #[test]
     fn task_xml_should_escape_the_path_and_keep_normal_priority() {
-        let xml = task_xml(r"PC\Ana", r"C:\Apps & Tools\muelle.exe");
+        let xml = task_xml(r"PC\Ana", r"C:\Apps & Tools\muelle.exe", false);
         assert!(xml.contains(r"<Command>C:\Apps &amp; Tools\muelle.exe</Command>"));
         assert!(xml.contains(r"<UserId>PC\Ana</UserId>"));
         assert!(xml.contains("<Priority>4</Priority>"));
@@ -626,6 +636,13 @@ mod tests {
         assert!(xml.contains("<RestartOnFailure>"));
         assert!(xml.contains("<Interval>PT1M</Interval>"));
         assert!(xml.contains("<Count>3</Count>"));
+    }
+
+    #[test]
+    fn task_xml_uses_highest_available_when_elevated() {
+        let xml = task_xml(r"PC\Ana", r"C:\Apps\muelle.exe", true);
+        assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
+        assert!(!xml.contains("<RunLevel>LeastPrivilege</RunLevel>"));
     }
 
     #[test]
@@ -670,7 +687,8 @@ mod tests {
         ));
         // The trigger is disabled before registration, so it cannot run.
         let xml = BSTR::from(
-            task_xml(&sid, &exe).replace("<Enabled>true</Enabled>", "<Enabled>false</Enabled>"),
+            task_xml(&sid, &exe, false)
+                .replace("<Enabled>true</Enabled>", "<Enabled>false</Enabled>"),
         );
         with_tasks(|folder| {
             let none = VARIANT::default();

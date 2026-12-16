@@ -405,5 +405,20 @@
   "startCatUtilities": "Araçlar",
   "startCatOther": "Diğer",
   "startMenuCategoryHide": "Gizle",
-  "startMenuCategoryRestore": "Geri yükle"
+  "startMenuCategoryRestore": "Geri yükle",
+  "dockStatusTitle": "Durum simgeleri ve Üst Bar öğeleri",
+  "dockStatusHint": "Her bir sistem öğesinin üst barda mı kalacağını yoksa Dock içine ya da ekran köşelerine mi taşınacağını seçin.",
+  "dockPosMenuBar": "Üst Bar",
+  "dockPosHidden": "Gizli",
+  "dockStatusControlCenter": "Denetim Merkezi",
+  "dockStatusSound": "Ses ve Ses Düzeyi Karıştırıcısı",
+  "dockStatusNetwork": "Ağ / Ethernet",
+  "dockStatusBluetooth": "Bluetooth",
+  "dockStatusBattery": "Pil",
+  "dockStatusNotifications": "Bildirimler",
+  "dockStatusSearch": "Arama",
+  "dockStatusTaskView": "Görev Görünümü",
+  "dockStatusWidgets": "Widget'lar",
+  "runAsAdmin": "Muelle'yi Yönetici olarak çalıştır",
+  "runAsAdminHint": "Görev Yöneticisi gibi yönetici izinli uygulamalarda Alt+Tab, Win+Tab ve Dock işlemlerinin çalışması için yönetici yetkisi verir. Etkinleştirildiğinde UAC onayı ister."
 }

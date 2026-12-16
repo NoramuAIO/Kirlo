@@ -1,5 +1,6 @@
 use muelle_core::calendar::{
-    FocusState, FocusTimer, WeekStart, days_in_month, month_grid, shift_month, weekday_of,
+    CalendarViewMode, FocusState, FocusTimer, WeekStart, days_in_month, decade_grid, decade_start,
+    month_grid, shift_month, weekday_of,
 };
 
 #[test]
@@ -84,4 +85,24 @@ fn focus_timer_adjusts_runs_pauses_resets_and_completes() {
     assert!(timer.tick_second());
     assert_eq!(timer.state(), FocusState::Completed);
     assert_eq!(timer.remaining_secs(), 0);
+}
+
+#[test]
+fn decade_grid_and_zoom_modes_match_windows_calendar() {
+    assert_eq!(CalendarViewMode::default(), CalendarViewMode::Days);
+    assert_eq!(decade_start(2026), 2020);
+    assert_eq!(decade_start(2020), 2020);
+    assert_eq!(decade_start(2019), 2010);
+
+    let grid = decade_grid(2026, Some(2026));
+    assert_eq!(grid[0].year, 2019);
+    assert!(!grid[0].in_decade);
+    assert_eq!(grid[1].year, 2020);
+    assert!(grid[1].in_decade);
+    assert_eq!(grid[7].year, 2026);
+    assert!(grid[7].is_current);
+    assert!(grid[10].in_decade);
+    assert_eq!(grid[10].year, 2029);
+    assert!(!grid[11].in_decade);
+    assert_eq!(grid[15].year, 2034);
 }

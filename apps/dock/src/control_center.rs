@@ -3,13 +3,13 @@
 //! controls, integrated audio capsule with live volume feedback, separated Now Playing
 //! media banner above, Sound Output switcher, Project mode selector, and Accessibility menu.
 
-use std::{sync::Arc, thread};
+use std::{collections::HashMap, path::Path, sync::Arc, thread};
 
 use anyhow::Result;
 use muelle_config::ControlCenterDetailedConfig;
 use muelle_shell::{
     control_center::{self as cc, ProjectMode, QuickSettingsSnapshot},
-    icons::IconImage,
+    icons::{self, IconImage},
     launcher,
     system::{self, accent_color},
 };
@@ -48,6 +48,7 @@ use crate::{
     cursor::{HoverCursor, handle_set_cursor, set_zones},
     gfx::{Gfx, Ink},
     media::Control as MediaControl,
+    popup_anchor::PopupAnchor,
     scene::Theme,
     start_menu::{
         ACTION_CLOSE, ACTION_PRESS_FLAG, DecodedEvent, add_sprite, contains, decode_event,
@@ -58,6 +59,12 @@ use crate::{
 
 pub(crate) const POPUP_EVENT: u32 = WM_APP + 135;
 pub(crate) const SNAPSHOT_READY: u32 = WM_APP + 136;
+pub(crate) const POPUP_WHEEL: u32 = WM_APP + 144;
+
+pub(crate) struct SnapshotPayload {
+    pub snap: QuickSettingsSnapshot,
+    pub session_icons: HashMap<String, Arc<IconImage>>,
+}
 
 static LAST_WIFI_AVAILABLE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -113,6 +120,8 @@ pub enum ControlAction {
     ToggleMute,
     SetVolume(u8),
     SelectAudioOutput(String),
+    SetAppVolume(String, u8),
+    ToggleAppMute(String),
     SelectProjectMode(ProjectMode),
     OpenWirelessDisplay,
     ToggleMagnifier,
@@ -122,6 +131,27 @@ pub enum ControlAction {
     OpenHighContrast,
     OpenMoreAccessibility,
     OpenSettings,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SliderChange {
+    Master(u8),
+    App(String, u8),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ActiveSliderDrag {
+    Master,
+    App(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct MixerRowLayout {
+    pub session_id: String,
+    pub card_rect: RECT,
+    pub mute_btn: RECT,
+    pub track_rect: RECT,
+    pub pct_anchor: POINT,
 }
 
 #[derive(Clone, Debug)]
@@ -147,6 +177,11 @@ pub struct ControlLayout {
     pub volume_pct_anchor: Option<POINT>,
     pub volume_row: Option<VolumeWidgets>,
     pub sub_rows: Vec<(RECT, ControlAction)>,
+    pub mixer_header_pos: Option<(f32, f32)>,
+    pub mixer_empty_rect: Option<RECT>,
+    pub mixer_rows: Vec<MixerRowLayout>,
+    pub sound_viewport: Option<RECT>,
+    pub sound_scroll_max: f32,
     pub settings_btn: Option<RECT>,
     hits: Vec<HitZone>,
 }
@@ -174,22 +209,21 @@ impl ControlLayout {
     #[cfg(test)]
     #[must_use]
     pub fn compute(
-        screen: RECT,
-        bar_rect: RECT,
+        anchor: PopupAnchor,
         scale: f32,
         cfg: &ControlCenterDetailedConfig,
         page: ControlPage,
         has_media: bool,
         audio_count: usize,
     ) -> Self {
-        Self::compute_with_radios(
-            screen,
-            bar_rect,
+        Self::compute_with_sessions(
+            anchor,
             scale,
             cfg,
             page,
             has_media,
             audio_count,
+            &[],
             true,
             true,
         )
@@ -197,20 +231,21 @@ impl ControlLayout {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "Hardware-aware Control Center layout filters Wi-Fi and Bluetooth tiles when absent"
+        reason = "Hardware-aware Control Center layout filters Wi-Fi/Bluetooth tiles and sizes Volume Mixer rows"
     )]
     #[must_use]
-    pub fn compute_with_radios(
-        screen: RECT,
-        bar_rect: RECT,
+    pub fn compute_with_sessions(
+        anchor: PopupAnchor,
         scale: f32,
         cfg: &ControlCenterDetailedConfig,
         page: ControlPage,
         has_media: bool,
         audio_count: usize,
+        session_ids: &[String],
         wifi_available: bool,
         bluetooth_available: bool,
     ) -> Self {
+        let screen = anchor.screen;
         let px = |v: f32| (v * scale).round();
         let w = px(cfg.width_px).min((screen.right - screen.left - 24).max(264) as f32);
         let pad = px(12.0);
@@ -263,6 +298,11 @@ impl ControlLayout {
         let mut volume_pct_anchor = None;
         let mut volume_row = None;
         let mut sub_rows = Vec::new();
+        let mut mixer_header_pos = None;
+        let mut mixer_empty_rect = None;
+        let mut mixer_rows = Vec::new();
+        let mut sound_viewport = None;
+        let mut sound_scroll_max = 0.0f32;
         let mut settings_btn = None;
 
         match page {
@@ -417,14 +457,67 @@ impl ControlLayout {
                 back_btn = Some(back);
                 cy += hdr_h + px(8.0);
 
-                let rows = audio_count.clamp(1, 6);
+                let list_top = cy;
+                let mut ly = list_top;
+                let rows = audio_count.max(1);
                 let rh = px(38.0);
                 for i in 0..rows {
-                    let rect = rect_f(pad, cy, w - 2.0 * pad, rh);
+                    let rect = rect_f(pad, ly, w - 2.0 * pad, rh);
                     sub_rows.push((rect, ControlAction::SelectAudioOutput(i.to_string())));
-                    cy += rh + px(6.0);
+                    ly += rh + px(6.0);
                 }
-                cy += px(6.0);
+                ly += px(6.0);
+                mixer_header_pos = Some((pad + px(2.0), ly));
+                ly += px(24.0);
+
+                if session_ids.is_empty() {
+                    let empty_h = px(40.0);
+                    mixer_empty_rect = Some(rect_f(pad, ly, w - 2.0 * pad, empty_h));
+                    ly += empty_h + px(6.0);
+                } else {
+                    let card_h = px(58.0);
+                    let row_gap = px(6.0);
+                    let inner_pad = px(10.0);
+                    let mute_s = px(24.0);
+                    for sid in session_ids {
+                        let card_rect = rect_f(pad, ly, w - 2.0 * pad, card_h);
+                        let top_bar_y = ly + px(7.0);
+                        let pct_anchor = POINT {
+                            x: card_rect.right - inner_pad as i32,
+                            y: top_bar_y.round() as i32,
+                        };
+                        let slider_y = ly + px(27.0);
+                        let slider_h = px(24.0);
+                        let mute_btn =
+                            rect_f(card_rect.left as f32 + inner_pad, slider_y, mute_s, mute_s);
+                        let track_left = mute_btn.right as f32 + px(8.0);
+                        let track_right = card_rect.right as f32 - inner_pad;
+                        let track_rect = rect_f(
+                            track_left,
+                            slider_y,
+                            (track_right - track_left).max(60.0),
+                            slider_h,
+                        );
+                        mixer_rows.push(MixerRowLayout {
+                            session_id: sid.clone(),
+                            card_rect,
+                            mute_btn,
+                            track_rect,
+                            pct_anchor,
+                        });
+                        ly += card_h + row_gap;
+                    }
+                }
+                ly += px(4.0);
+
+                let content_h = (ly - list_top).max(px(64.0));
+                let max_popup_h =
+                    anchor.max_height(px(BAR_GAP) as i32, px(SCREEN_MARGIN) as i32) as f32;
+                let avail_list = (max_popup_h - list_top - pad).max(px(140.0));
+                let viewport_h = content_h.min(avail_list).round();
+                sound_scroll_max = (content_h - viewport_h).max(0.0);
+                sound_viewport = Some(rect_f(0.0, list_top, w, viewport_h));
+                cy = list_top + viewport_h + px(6.0);
             }
             ControlPage::Project => {
                 let hdr_h = px(32.0);
@@ -491,25 +584,17 @@ impl ControlLayout {
         let main_card = rect_f(0.0, main_top, w, main_h);
         let total_h = main_top + main_h;
 
-        let margin = px(SCREEN_MARGIN) as i32;
         let width_i = w.round() as i32;
         let height_i = total_h.round() as i32;
-        let left = (screen.right - width_i - margin).clamp(
-            screen.left + margin,
-            (screen.right - margin - width_i).max(screen.left),
-        );
-        let top = (bar_rect.bottom + px(BAR_GAP) as i32).clamp(
-            screen.top + margin,
-            (screen.bottom - margin - height_i).max(screen.top + margin),
+        let bounds = anchor.place(
+            width_i,
+            height_i,
+            px(BAR_GAP) as i32,
+            px(SCREEN_MARGIN) as i32,
         );
 
         Self {
-            bounds: RECT {
-                left,
-                top,
-                right: left + width_i,
-                bottom: top + height_i,
-            },
+            bounds,
             width: w,
             media_card,
             media_art,
@@ -524,9 +609,20 @@ impl ControlLayout {
             volume_pct_anchor,
             volume_row,
             sub_rows,
+            mixer_header_pos,
+            mixer_empty_rect,
+            mixer_rows,
+            sound_viewport,
+            sound_scroll_max,
             settings_btn,
             hits,
         }
+    }
+
+    fn slider_pct_from_x(track: RECT, x: i32) -> u8 {
+        let span = (track.right - track.left).max(1) as f32;
+        let frac = ((x - track.left) as f32 / span).clamp(0.0, 1.0);
+        (frac * 100.0).round() as u8
     }
 
     #[must_use]
@@ -541,24 +637,99 @@ impl ControlLayout {
         if !contains(expanded, point) {
             return None;
         }
-        let span = (r.right - r.left).max(1) as f32;
-        let frac = ((point.x - r.left) as f32 / span).clamp(0.0, 1.0);
-        Some((frac * 100.0).round() as u8)
+        Some(Self::slider_pct_from_x(r, point.x))
+    }
+
+    fn sound_point(&self, point: POINT, scroll_offset: f32) -> Option<POINT> {
+        let vp = self.sound_viewport?;
+        if !contains(vp, point) {
+            return None;
+        }
+        Some(POINT {
+            x: point.x,
+            y: point.y + scroll_offset.round() as i32,
+        })
     }
 
     #[must_use]
+    pub fn hit_app_volume(&self, point: POINT, scroll_offset: f32) -> Option<(String, u8)> {
+        let spt = self.sound_point(point, scroll_offset)?;
+        for row in &self.mixer_rows {
+            let expanded = RECT {
+                left: row.track_rect.left - 4,
+                right: row.track_rect.right + 4,
+                ..row.track_rect
+            };
+            if contains(expanded, spt) {
+                return Some((
+                    row.session_id.clone(),
+                    Self::slider_pct_from_x(row.track_rect, spt.x),
+                ));
+            }
+        }
+        None
+    }
+
+    fn hit_active_drag(&self, drag: &ActiveSliderDrag, point: POINT) -> Option<SliderChange> {
+        match drag {
+            ActiveSliderDrag::Master => {
+                let vr = self.volume_row?;
+                Some(SliderChange::Master(Self::slider_pct_from_x(
+                    vr.track_rect,
+                    point.x,
+                )))
+            }
+            ActiveSliderDrag::App(id) => {
+                let row = self.mixer_rows.iter().find(|r| r.session_id == *id)?;
+                Some(SliderChange::App(
+                    id.clone(),
+                    Self::slider_pct_from_x(row.track_rect, point.x),
+                ))
+            }
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
     pub fn hit(&self, point: POINT, devices: &[cc::AudioOutputDevice]) -> Option<ControlAction> {
+        self.hit_with_scroll(point, devices, 0.0)
+    }
+
+    #[must_use]
+    pub fn hit_with_scroll(
+        &self,
+        point: POINT,
+        devices: &[cc::AudioOutputDevice],
+        scroll_offset: f32,
+    ) -> Option<ControlAction> {
         if let Some(pct) = self.hit_volume(point) {
             return Some(ControlAction::SetVolume(pct));
         }
-        for (idx, (rect, action)) in self.sub_rows.iter().enumerate() {
-            if contains(*rect, point) {
-                if let ControlAction::SelectAudioOutput(_) = action {
-                    return devices
-                        .get(idx)
-                        .map(|d| ControlAction::SelectAudioOutput(d.id.clone()));
+        if let Some((sid, pct)) = self.hit_app_volume(point, scroll_offset) {
+            return Some(ControlAction::SetAppVolume(sid, pct));
+        }
+        if let Some(spt) = self.sound_point(point, scroll_offset) {
+            for row in &self.mixer_rows {
+                if contains(row.mute_btn, spt) {
+                    return Some(ControlAction::ToggleAppMute(row.session_id.clone()));
                 }
-                return Some(action.clone());
+            }
+            for (idx, (rect, action)) in self.sub_rows.iter().enumerate() {
+                if contains(*rect, spt) {
+                    if let ControlAction::SelectAudioOutput(_) = action {
+                        return devices
+                            .get(idx)
+                            .map(|d| ControlAction::SelectAudioOutput(d.id.clone()));
+                    }
+                    return Some(action.clone());
+                }
+            }
+        } else if self.sound_viewport.is_none() {
+            for (idx, (rect, action)) in self.sub_rows.iter().enumerate() {
+                if contains(*rect, point) {
+                    return Some(action.clone());
+                }
+                let _ = idx;
             }
         }
         for zone in &self.hits {
@@ -570,7 +741,15 @@ impl ControlLayout {
     }
 }
 
-struct LiveVolumeVisuals {
+struct BuiltControlVisuals {
+    root: ContainerVisual,
+    page_content: ContainerVisual,
+    live_volume: Option<LiveSliderVisuals>,
+    sound_scroll: Option<ContainerVisual>,
+    live_mixer: HashMap<String, LiveSliderVisuals>,
+}
+
+struct LiveSliderVisuals {
     fill_geom: CompositionRoundedRectangleGeometry,
     knob: SpriteVisual,
     pct_holder: ContainerVisual,
@@ -584,13 +763,80 @@ struct LiveVolumeVisuals {
     mute_rect: RECT,
     ink: Ink,
     last_muted: bool,
+    mute_glyph_on: char,
+    unmute_glyph: char,
+    mute_font_px: f32,
+}
+
+impl LiveSliderVisuals {
+    fn update(&mut self, gfx: &Gfx, scale: f32, percent: u8, muted: bool) -> Result<()> {
+        let frac = if muted {
+            0.0
+        } else {
+            f32::from(percent.min(100)) / 100.0
+        };
+        let min_fill = self.track_h.min(self.track_w);
+        let fill_w = (self.track_w * frac).max(min_fill).min(self.track_w);
+        self.fill_geom.SetSize(Vector2::new(fill_w, self.track_h))?;
+        let kx = (self.track_left + self.track_w * frac - self.knob_s * 0.5).clamp(
+            self.track_left,
+            self.track_left + self.track_w - self.knob_s,
+        );
+        self.knob.SetOffset(Vector3::new(kx, self.knob_y, 0.0))?;
+
+        let pct_children = self.pct_holder.Children()?;
+        pct_children.RemoveAll()?;
+        let pct_text = if muted {
+            "0%".to_string()
+        } else {
+            format!("{}%", percent.min(100))
+        };
+        let pb = gfx.text_brush_sized(&pct_text, scale, self.mute_font_px, true, self.ink)?;
+        add_sprite(
+            &gfx.compositor,
+            &pct_children,
+            &pb.brush,
+            (
+                self.pct_anchor.x as f32 - pb.width,
+                self.pct_anchor.y as f32,
+            ),
+            (pb.width, pb.height),
+            0.84,
+        )?;
+
+        let is_muted = muted || percent == 0;
+        if self.last_muted != is_muted {
+            self.last_muted = is_muted;
+            let mute_children = self.mute_holder.Children()?;
+            mute_children.RemoveAll()?;
+            let glyph = if is_muted {
+                self.mute_glyph_on
+            } else {
+                self.unmute_glyph
+            };
+            let mg = gfx.glyph_brush(&[(glyph, 0.88)], scale, self.ink)?;
+            let mw = (self.mute_rect.right - self.mute_rect.left) as f32;
+            let mh = (self.mute_rect.bottom - self.mute_rect.top) as f32;
+            add_sprite(
+                &gfx.compositor,
+                &mute_children,
+                &mg.brush,
+                (
+                    self.mute_rect.left as f32 + (mw - mg.width) * 0.5,
+                    self.mute_rect.top as f32 + (mh - mg.height) * 0.5,
+                ),
+                (mg.width, mg.height),
+                0.92,
+            )?;
+        }
+        Ok(())
+    }
 }
 
 pub struct ControlCenter {
     hwnd: HWND,
     target: DesktopWindowTarget,
-    pub screen: RECT,
-    pub bar_rect: RECT,
+    pub anchor: PopupAnchor,
     pub scale: f32,
     pub look: Look,
     pub cfg: ControlCenterDetailedConfig,
@@ -602,26 +848,30 @@ pub struct ControlCenter {
     pub volume_muted: bool,
     pub battery_text: Option<String>,
     pub snapshot: QuickSettingsSnapshot,
+    session_icons: HashMap<String, Arc<IconImage>>,
     pub project_mode: Option<ProjectMode>,
     pressed: Option<ControlAction>,
-    dragging_volume: bool,
+    active_slider_drag: Option<ActiveSliderDrag>,
+    sound_scroll: f32,
+    sound_scroll_visual: Option<ContainerVisual>,
     layout: ControlLayout,
     pending_anim: Option<PendingAnimation>,
-    live_volume: Option<LiveVolumeVisuals>,
+    live_volume: Option<LiveSliderVisuals>,
+    live_mixer: HashMap<String, LiveSliderVisuals>,
 }
 
 impl ControlCenter {
     #[expect(
         clippy::too_many_arguments,
-        reason = "Opening Control Center supplies monitor placement, theme look, detailed config, status, and initial media card"
+        reason = "Opening Control Center on a target page preserves existing open() compatibility cleanly"
     )]
-    pub fn open(
+    pub fn open_on_page(
         gfx: &Gfx,
-        screen: RECT,
-        bar_rect: RECT,
+        anchor: PopupAnchor,
         scale: f32,
         look: Look,
         cfg: ControlCenterDetailedConfig,
+        initial_page: ControlPage,
         media: Option<MediaCardInfo>,
         wifi_on: bool,
         bluetooth_on: bool,
@@ -631,14 +881,14 @@ impl ControlCenter {
     ) -> Result<Self> {
         let initial_wifi = LAST_WIFI_AVAILABLE.load(std::sync::atomic::Ordering::Relaxed);
         let initial_bt = LAST_BT_AVAILABLE.load(std::sync::atomic::Ordering::Relaxed);
-        let layout = ControlLayout::compute_with_radios(
-            screen,
-            bar_rect,
+        let layout = ControlLayout::compute_with_sessions(
+            anchor,
             scale,
             &cfg,
-            ControlPage::Main,
+            initial_page,
             media.is_some(),
             0,
+            &[],
             initial_wifi,
             initial_bt,
         );
@@ -658,12 +908,11 @@ impl ControlCenter {
         let mut center = Self {
             hwnd,
             target,
-            screen,
-            bar_rect,
+            anchor,
             scale,
             look,
             cfg,
-            page: ControlPage::Main,
+            page: initial_page,
             media,
             wifi_on,
             bluetooth_on,
@@ -675,17 +924,25 @@ impl ControlCenter {
                 bluetooth_available: initial_bt,
                 ..QuickSettingsSnapshot::default()
             },
+            session_icons: HashMap::new(),
             project_mode: None,
             pressed: None,
-            dragging_volume: false,
+            active_slider_drag: None,
+            sound_scroll: 0.0,
+            sound_scroll_visual: None,
             layout,
             pending_anim: Some(PendingAnimation::Open),
             live_volume: None,
+            live_mixer: HashMap::new(),
         };
         center.rebuild(gfx)?;
         center.show();
         spawn_snapshot_read(hwnd);
         Ok(center)
+    }
+
+    pub fn page(&self) -> ControlPage {
+        self.page
     }
 
     pub fn hwnd(&self) -> HWND {
@@ -709,13 +966,19 @@ impl ControlCenter {
         Ok(())
     }
 
-    pub fn set_snapshot(&mut self, gfx: &Gfx, snap: QuickSettingsSnapshot) -> Result<()> {
-        LAST_WIFI_AVAILABLE.store(snap.wifi_available, std::sync::atomic::Ordering::Relaxed);
-        LAST_BT_AVAILABLE.store(
-            snap.bluetooth_available,
+    pub(crate) fn set_snapshot(&mut self, gfx: &Gfx, payload: SnapshotPayload) -> Result<()> {
+        LAST_WIFI_AVAILABLE.store(
+            payload.snap.wifi_available,
             std::sync::atomic::Ordering::Relaxed,
         );
-        self.snapshot = snap;
+        LAST_BT_AVAILABLE.store(
+            payload.snap.bluetooth_available,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        self.snapshot = payload.snap;
+        for (id, icon) in payload.session_icons {
+            self.session_icons.insert(id, icon);
+        }
         self.rebuild(gfx)
     }
 
@@ -725,10 +988,74 @@ impl ControlCenter {
         }
         self.volume_percent = percent;
         self.volume_muted = muted;
-        if self.update_live_volume(gfx)? {
+        if let Some(live) = &mut self.live_volume {
+            live.update(gfx, self.scale, percent, muted)?;
             return Ok(());
         }
         self.rebuild(gfx)
+    }
+
+    pub fn set_app_volume_state(&mut self, gfx: &Gfx, session_id: &str, percent: u8) -> Result<()> {
+        let clamped = percent.min(100);
+        let mut muted = false;
+        if let Some(sess) = self
+            .snapshot
+            .audio_sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+        {
+            if sess.volume_percent == clamped && !sess.muted {
+                return Ok(());
+            }
+            sess.volume_percent = clamped;
+            sess.muted = false;
+            muted = false;
+        }
+        if let Some(live) = self.live_mixer.get_mut(session_id) {
+            live.update(gfx, self.scale, clamped, muted)?;
+            return Ok(());
+        }
+        self.rebuild(gfx)
+    }
+
+    pub fn toggle_app_mute_state(&mut self, gfx: &Gfx, session_id: &str) -> Result<Option<bool>> {
+        let Some(sess) = self
+            .snapshot
+            .audio_sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+        else {
+            return Ok(None);
+        };
+        sess.muted = !sess.muted;
+        let next_muted = sess.muted;
+        let pct = sess.volume_percent;
+        if let Some(live) = self.live_mixer.get_mut(session_id) {
+            live.update(gfx, self.scale, pct, next_muted)?;
+            return Ok(Some(next_muted));
+        }
+        self.rebuild(gfx)?;
+        Ok(Some(next_muted))
+    }
+
+    pub fn scroll_sound_output(&mut self, delta: i16) -> Result<()> {
+        if self.page != ControlPage::SoundOutput
+            || self.layout.sound_scroll_max <= 0.0
+            || delta == 0
+        {
+            return Ok(());
+        }
+        let step = -f32::from(delta) / 120.0 * 38.0 * self.scale;
+        let next = (self.sound_scroll + step).clamp(0.0, self.layout.sound_scroll_max);
+        if (next - self.sound_scroll).abs() < 0.5 {
+            return Ok(());
+        }
+        self.sound_scroll = next;
+        if let Some(visual) = &self.sound_scroll_visual {
+            visual.SetOffset(Vector3::new(0.0, -self.sound_scroll.round(), 0.0))?;
+        }
+        self.register_cursors();
+        Ok(())
     }
 
     pub fn set_page(&mut self, gfx: &Gfx, page: ControlPage) -> Result<()> {
@@ -739,6 +1066,8 @@ impl ControlCenter {
                 PendingAnimation::SlideForward
             });
             self.page = page;
+            self.sound_scroll = 0.0;
+            self.active_slider_drag = None;
             self.rebuild(gfx)?;
             spawn_snapshot_read(self.hwnd);
         }
@@ -746,17 +1075,24 @@ impl ControlCenter {
     }
 
     pub fn rebuild(&mut self, gfx: &Gfx) -> Result<()> {
-        let next = ControlLayout::compute_with_radios(
-            self.screen,
-            self.bar_rect,
+        let session_ids: Vec<String> = self
+            .snapshot
+            .audio_sessions
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        let next = ControlLayout::compute_with_sessions(
+            self.anchor,
             self.scale,
             &self.cfg,
             self.page,
             self.media.is_some(),
             self.snapshot.audio_outputs.len(),
+            &session_ids,
             self.snapshot.wifi_available,
             self.snapshot.bluetooth_available,
         );
+        self.sound_scroll = self.sound_scroll.clamp(0.0, next.sound_scroll_max);
         if self.layout.bounds != next.bounds {
             let b = next.bounds;
             unsafe {
@@ -772,82 +1108,22 @@ impl ControlCenter {
             }
         }
         self.layout = next;
-        let (root, page_content, live_volume) = self.build_visuals(gfx)?;
-        self.live_volume = live_volume;
-        self.target.SetRoot(&root)?;
+        let built = self.build_visuals(gfx)?;
+        self.live_volume = built.live_volume;
+        self.sound_scroll_visual = built.sound_scroll;
+        self.live_mixer = built.live_mixer;
+        self.target.SetRoot(&built.root)?;
         self.register_cursors();
         if let Some(anim) = self.pending_anim.take()
             && system::animations_enabled()
         {
             let target = match anim {
-                PendingAnimation::Open => &root,
-                PendingAnimation::SlideForward | PendingAnimation::SlideBack => &page_content,
+                PendingAnimation::Open => &built.root,
+                PendingAnimation::SlideForward | PendingAnimation::SlideBack => &built.page_content,
             };
-            let _ = animate_surface(gfx, target, self.scale, anim);
+            let _ = animate_surface(gfx, target, self.scale, self.anchor, anim);
         }
         Ok(())
-    }
-
-    fn update_live_volume(&mut self, gfx: &Gfx) -> Result<bool> {
-        let Some(live) = &mut self.live_volume else {
-            return Ok(false);
-        };
-        let frac = if self.volume_muted {
-            0.0
-        } else {
-            f32::from(self.volume_percent.min(100)) / 100.0
-        };
-        let min_fill = live.track_h.min(live.track_w);
-        let fill_w = (live.track_w * frac).max(min_fill).min(live.track_w);
-        live.fill_geom.SetSize(Vector2::new(fill_w, live.track_h))?;
-        let kx = (live.track_left + live.track_w * frac - live.knob_s * 0.5).clamp(
-            live.track_left,
-            live.track_left + live.track_w - live.knob_s,
-        );
-        live.knob.SetOffset(Vector3::new(kx, live.knob_y, 0.0))?;
-
-        let pct_children = live.pct_holder.Children()?;
-        pct_children.RemoveAll()?;
-        let pct_text = if self.volume_muted {
-            "0%".to_string()
-        } else {
-            format!("{}%", self.volume_percent.min(100))
-        };
-        let pb = gfx.text_brush_sized(&pct_text, self.scale, 11.0, true, live.ink)?;
-        add_sprite(
-            &gfx.compositor,
-            &pct_children,
-            &pb.brush,
-            (
-                live.pct_anchor.x as f32 - pb.width,
-                live.pct_anchor.y as f32,
-            ),
-            (pb.width, pb.height),
-            0.84,
-        )?;
-
-        if live.last_muted != self.volume_muted || (self.volume_percent == 0) != live.last_muted {
-            let is_muted = self.volume_muted || self.volume_percent == 0;
-            live.last_muted = is_muted;
-            let mute_children = live.mute_holder.Children()?;
-            mute_children.RemoveAll()?;
-            let glyph = if is_muted { '\u{E74F}' } else { '\u{E995}' };
-            let mg = gfx.glyph_brush(&[(glyph, 0.88)], self.scale, live.ink)?;
-            let mw = (live.mute_rect.right - live.mute_rect.left) as f32;
-            let mh = (live.mute_rect.bottom - live.mute_rect.top) as f32;
-            add_sprite(
-                &gfx.compositor,
-                &mute_children,
-                &mg.brush,
-                (
-                    live.mute_rect.left as f32 + (mw - mg.width) * 0.5,
-                    live.mute_rect.top as f32 + (mh - mg.height) * 0.5,
-                ),
-                (mg.width, mg.height),
-                0.92,
-            )?;
-        }
-        Ok(true)
     }
 
     fn register_cursors(&self) {
@@ -880,37 +1156,69 @@ impl ControlCenter {
         for &(r, _) in &self.layout.tiles {
             zones.push((r, HoverCursor::Hand));
         }
-        for &(r, _) in &self.layout.sub_rows {
-            zones.push((r, HoverCursor::Hand));
+        let dy = -(self.sound_scroll.round() as i32);
+        if let Some(vp) = self.layout.sound_viewport {
+            for &(r, _) in &self.layout.sub_rows {
+                let shifted = RECT {
+                    left: r.left,
+                    top: r.top + dy,
+                    right: r.right,
+                    bottom: r.bottom + dy,
+                };
+                if let Some(clipped) = crate::cursor::clip_to(shifted, vp) {
+                    zones.push((clipped, HoverCursor::Hand));
+                }
+            }
+            for row in &self.layout.mixer_rows {
+                for r in [row.mute_btn, row.track_rect] {
+                    let shifted = RECT {
+                        left: r.left,
+                        top: r.top + dy,
+                        right: r.right,
+                        bottom: r.bottom + dy,
+                    };
+                    if let Some(clipped) = crate::cursor::clip_to(shifted, vp) {
+                        zones.push((clipped, HoverCursor::Hand));
+                    }
+                }
+            }
+        } else {
+            for &(r, _) in &self.layout.sub_rows {
+                zones.push((r, HoverCursor::Hand));
+            }
         }
         set_zones(self.hwnd, zones);
     }
 
-    pub fn handle_press(&mut self, point: POINT) -> Option<u8> {
+    pub fn handle_press(&mut self, point: POINT) -> Option<SliderChange> {
         if let Some(pct) = self.layout.hit_volume(point) {
-            self.dragging_volume = true;
-            return Some(pct);
+            self.active_slider_drag = Some(ActiveSliderDrag::Master);
+            return Some(SliderChange::Master(pct));
         }
-        self.dragging_volume = false;
-        self.pressed = self.layout.hit(point, &self.snapshot.audio_outputs);
+        if let Some((sid, pct)) = self.layout.hit_app_volume(point, self.sound_scroll) {
+            self.active_slider_drag = Some(ActiveSliderDrag::App(sid.clone()));
+            return Some(SliderChange::App(sid, pct));
+        }
+        self.active_slider_drag = None;
+        self.pressed =
+            self.layout
+                .hit_with_scroll(point, &self.snapshot.audio_outputs, self.sound_scroll);
         None
     }
 
-    pub fn handle_move(&self, point: POINT) -> Option<u8> {
-        if self.dragging_volume {
-            self.layout.hit_volume(point)
-        } else {
-            None
-        }
+    pub fn handle_move(&self, point: POINT) -> Option<SliderChange> {
+        let drag = self.active_slider_drag.as_ref()?;
+        self.layout.hit_active_drag(drag, point)
     }
 
     pub fn handle_release(&mut self, point: POINT) -> Option<ControlAction> {
-        if self.dragging_volume {
-            self.dragging_volume = false;
+        if self.active_slider_drag.take().is_some() {
             return None;
         }
         let pressed = self.pressed.take()?;
-        let current = self.layout.hit(point, &self.snapshot.audio_outputs)?;
+        let current =
+            self.layout
+                .hit_with_scroll(point, &self.snapshot.audio_outputs, self.sound_scroll)?;
         (current == pressed).then_some(pressed)
     }
 
@@ -918,10 +1226,7 @@ impl ControlCenter {
         spawn_snapshot_read(self.hwnd);
     }
 
-    fn build_visuals(
-        &self,
-        gfx: &Gfx,
-    ) -> Result<(ContainerVisual, ContainerVisual, Option<LiveVolumeVisuals>)> {
+    fn build_visuals(&self, gfx: &Gfx) -> Result<BuiltControlVisuals> {
         let c = &gfx.compositor;
         let root = c.CreateContainerVisual()?;
         let layers = root.Children()?;
@@ -974,6 +1279,8 @@ impl ControlCenter {
         };
         let radius = px(self.cfg.corner_radius_px);
         let mut live_volume = None;
+        let mut sound_scroll = None;
+        let mut live_mixer = HashMap::new();
 
         // 1. Separated frosted Now Playing banner
         if let (Some(mc), Some(media)) = (self.layout.media_card, &self.media) {
@@ -1542,7 +1849,7 @@ impl ControlCenter {
                         )?;
                     }
 
-                    live_volume = Some(LiveVolumeVisuals {
+                    live_volume = Some(LiveSliderVisuals {
                         fill_geom,
                         knob,
                         pct_holder,
@@ -1556,6 +1863,9 @@ impl ControlCenter {
                         mute_rect,
                         ink,
                         last_muted: is_muted,
+                        mute_glyph_on: '\u{E74F}',
+                        unmute_glyph: '\u{E995}',
+                        mute_font_px: 11.0,
                     });
                 }
             }
@@ -1619,8 +1929,11 @@ impl ControlCenter {
                     )?;
                 }
 
-                for (idx, (raw_rect, action)) in self.layout.sub_rows.iter().enumerate() {
-                    let rect = shift_rect(*raw_rect);
+                let render_sub_row = |target_layers: &VisualCollection,
+                                      rect: RECT,
+                                      idx: usize,
+                                      action: &ControlAction|
+                 -> Result<()> {
                     let (label, active, glyph) = match action {
                         ControlAction::SelectAudioOutput(_) => {
                             if let Some(dev) = self.snapshot.audio_outputs.get(idx) {
@@ -1681,7 +1994,7 @@ impl ControlCenter {
                     };
                     draw_rounded_shape(
                         c,
-                        &page_layers,
+                        target_layers,
                         rect,
                         px(11.0),
                         if active { accent_soft } else { bento_fill },
@@ -1694,7 +2007,7 @@ impl ControlCenter {
                         let by = rect.top as f32 + (rh - badge_s) * 0.5;
                         draw_rounded_shape(
                             c,
-                            &page_layers,
+                            target_layers,
                             rect_f(tx, by, badge_s, badge_s),
                             badge_s * 0.5,
                             if active { accent_solid } else { bento_pill },
@@ -1704,7 +2017,7 @@ impl ControlCenter {
                         let gb = gfx.glyph_brush(&[(glyph, 0.78)], self.scale, g_ink)?;
                         add_sprite(
                             c,
-                            &page_layers,
+                            target_layers,
                             &gb.brush,
                             (
                                 tx + (badge_s - gb.width) * 0.5,
@@ -1721,7 +2034,7 @@ impl ControlCenter {
                         let cx = rect.right as f32 - chk.width - px(10.0);
                         add_sprite(
                             c,
-                            &page_layers,
+                            target_layers,
                             &chk.brush,
                             (cx, rect.top as f32 + (rh - chk.height) * 0.5),
                             (chk.width, chk.height),
@@ -1739,17 +2052,293 @@ impl ControlCenter {
                     )?;
                     add_sprite(
                         c,
-                        &page_layers,
+                        target_layers,
                         &lb.brush,
                         (tx, rect.top as f32 + (rh - lb.height) * 0.5),
                         (lb.width, lb.height),
                         0.96,
                     )?;
+                    Ok(())
+                };
+
+                if let Some(vp_raw) = self.layout.sound_viewport {
+                    let vp = shift_rect(vp_raw);
+                    let vp_w = (vp.right - vp.left) as f32;
+                    let vp_h = (vp.bottom - vp.top) as f32;
+                    let clip_container = c.CreateContainerVisual()?;
+                    clip_container.SetSize(Vector2::new(vp_w, vp_h))?;
+                    clip_container.SetOffset(Vector3::new(vp.left as f32, vp.top as f32, 0.0))?;
+                    let vp_clip = c.CreateRectangleGeometry()?;
+                    vp_clip.SetSize(Vector2::new(vp_w, vp_h))?;
+                    clip_container.SetClip(&c.CreateGeometricClipWithGeometry(&vp_clip)?)?;
+                    page_layers.InsertAtTop(&clip_container)?;
+
+                    let scroll_holder = c.CreateContainerVisual()?;
+                    scroll_holder
+                        .SetSize(Vector2::new(vp_w, vp_h + self.layout.sound_scroll_max))?;
+                    scroll_holder.SetOffset(Vector3::new(0.0, -self.sound_scroll.round(), 0.0))?;
+                    let s_layers = scroll_holder.Children()?;
+                    clip_container.Children()?.InsertAtTop(&scroll_holder)?;
+                    sound_scroll = Some(scroll_holder);
+
+                    let to_scroll = |r: RECT| {
+                        let s = shift_rect(r);
+                        RECT {
+                            left: s.left - vp.left,
+                            top: s.top - vp.top,
+                            right: s.right - vp.left,
+                            bottom: s.bottom - vp.top,
+                        }
+                    };
+
+                    for (idx, (raw_rect, action)) in self.layout.sub_rows.iter().enumerate() {
+                        render_sub_row(&s_layers, to_scroll(*raw_rect), idx, action)?;
+                    }
+
+                    if let Some((hx, hy)) = self.layout.mixer_header_pos {
+                        let hdr_x = hx + shift_x - vp.left as f32;
+                        let hdr_y = hy + shift_y - vp.top as f32;
+                        let hb = gfx.text_brush_fitted(
+                            t.cc_volume_mixer,
+                            self.scale,
+                            11.5,
+                            true,
+                            ink,
+                            mw - 2.0 * pad,
+                        )?;
+                        add_sprite(
+                            c,
+                            &s_layers,
+                            &hb.brush,
+                            (hdr_x, hdr_y),
+                            (hb.width, hb.height),
+                            0.74,
+                        )?;
+                    }
+
+                    if let Some(empty_raw) = self.layout.mixer_empty_rect {
+                        let er = to_scroll(empty_raw);
+                        draw_rounded_shape(
+                            c,
+                            &s_layers,
+                            er,
+                            px(11.0),
+                            bento_fill,
+                            Some(border_subtle),
+                        )?;
+                        let eb = gfx.text_brush_fitted(
+                            t.cc_no_apps_audio,
+                            self.scale,
+                            11.5,
+                            false,
+                            ink,
+                            (er.right - er.left) as f32 - px(20.0),
+                        )?;
+                        add_sprite(
+                            c,
+                            &s_layers,
+                            &eb.brush,
+                            (
+                                er.left as f32 + px(12.0),
+                                er.top as f32 + ((er.bottom - er.top) as f32 - eb.height) * 0.5,
+                            ),
+                            (eb.width, eb.height),
+                            0.64,
+                        )?;
+                    }
+
+                    for row in &self.layout.mixer_rows {
+                        let Some(sess) = self
+                            .snapshot
+                            .audio_sessions
+                            .iter()
+                            .find(|s| s.id == row.session_id)
+                        else {
+                            continue;
+                        };
+                        let cr = to_scroll(row.card_rect);
+                        draw_rounded_shape(
+                            c,
+                            &s_layers,
+                            cr,
+                            px(11.0),
+                            bento_fill,
+                            Some(border_subtle),
+                        )?;
+
+                        let icon_s = px(18.0);
+                        let top_y = cr.top as f32 + px(6.0);
+                        let mut name_x = cr.left as f32 + px(10.0);
+                        if let Some(icon_img) = self.session_icons.get(&sess.id) {
+                            if let Ok(brush) = gfx.icon_brush(icon_img, icon_s as u32) {
+                                add_sprite(
+                                    c,
+                                    &s_layers,
+                                    &brush,
+                                    (name_x, top_y),
+                                    (icon_s, icon_s),
+                                    0.98,
+                                )?;
+                            }
+                        } else {
+                            let ig = gfx.glyph_brush(&[('\u{E7F5}', 0.72)], self.scale, ink)?;
+                            add_sprite(
+                                c,
+                                &s_layers,
+                                &ig.brush,
+                                (
+                                    name_x + (icon_s - ig.width) * 0.5,
+                                    top_y + (icon_s - ig.height) * 0.5,
+                                ),
+                                (ig.width, ig.height),
+                                0.78,
+                            )?;
+                        }
+                        name_x += icon_s + px(8.0);
+
+                        let pct_anchor = POINT {
+                            x: row.pct_anchor.x + shift_x as i32 - vp.left,
+                            y: row.pct_anchor.y + shift_y as i32 - vp.top,
+                        };
+                        let app_label = if sess.is_system_sounds {
+                            t.cc_system_sounds
+                        } else {
+                            sess.name.as_str()
+                        };
+                        let max_name_w = (pct_anchor.x as f32 - name_x - px(36.0)).max(60.0);
+                        let nb = gfx.text_brush_fitted(
+                            app_label, self.scale, 11.5, true, ink, max_name_w,
+                        )?;
+                        add_sprite(
+                            c,
+                            &s_layers,
+                            &nb.brush,
+                            (name_x, top_y + (icon_s - nb.height) * 0.5),
+                            (nb.width, nb.height),
+                            0.94,
+                        )?;
+
+                        let pct_holder = c.CreateContainerVisual()?;
+                        s_layers.InsertAtTop(&pct_holder)?;
+                        let pct_text = if sess.muted {
+                            "0%".to_string()
+                        } else {
+                            format!("{}%", sess.volume_percent)
+                        };
+                        let pb = gfx.text_brush_sized(&pct_text, self.scale, 10.5, true, ink)?;
+                        add_sprite(
+                            c,
+                            &pct_holder.Children()?,
+                            &pb.brush,
+                            (pct_anchor.x as f32 - pb.width, pct_anchor.y as f32),
+                            (pb.width, pb.height),
+                            0.78,
+                        )?;
+
+                        let mute_rect = to_scroll(row.mute_btn);
+                        draw_rounded_shape(
+                            c,
+                            &s_layers,
+                            mute_rect,
+                            (mute_rect.right - mute_rect.left) as f32 * 0.5,
+                            bento_pill,
+                            None,
+                        )?;
+                        let mute_holder = c.CreateContainerVisual()?;
+                        s_layers.InsertAtTop(&mute_holder)?;
+                        let is_muted = sess.muted || sess.volume_percent == 0;
+                        let mute_glyph = if is_muted { '\u{E74F}' } else { '\u{E995}' };
+                        let mg = gfx.glyph_brush(&[(mute_glyph, 0.78)], self.scale, ink)?;
+                        let mw_b = (mute_rect.right - mute_rect.left) as f32;
+                        let mh_b = (mute_rect.bottom - mute_rect.top) as f32;
+                        add_sprite(
+                            c,
+                            &mute_holder.Children()?,
+                            &mg.brush,
+                            (
+                                mute_rect.left as f32 + (mw_b - mg.width) * 0.5,
+                                mute_rect.top as f32 + (mh_b - mg.height) * 0.5,
+                            ),
+                            (mg.width, mg.height),
+                            0.90,
+                        )?;
+
+                        let tr = to_scroll(row.track_rect);
+                        let tw = (tr.right - tr.left) as f32;
+                        let th = px(8.0);
+                        let ty = tr.top as f32 + ((tr.bottom - tr.top) as f32 - th) * 0.5;
+                        draw_rounded_shape(
+                            c,
+                            &s_layers,
+                            rect_f(tr.left as f32, ty, tw, th),
+                            th * 0.5,
+                            track_bg,
+                            Some(border_subtle),
+                        )?;
+                        let frac = if sess.muted {
+                            0.0
+                        } else {
+                            f32::from(sess.volume_percent.min(100)) / 100.0
+                        };
+                        let fill_w = (tw * frac).max(th.min(tw)).min(tw);
+                        let fill_geom = draw_rounded_shape(
+                            c,
+                            &s_layers,
+                            rect_f(tr.left as f32, ty, fill_w, th),
+                            th * 0.5,
+                            accent_solid,
+                            None,
+                        )?;
+                        let knob_s = px(13.0);
+                        let kx = (tr.left as f32 + tw * frac - knob_s * 0.5)
+                            .clamp(tr.left as f32, tr.right as f32 - knob_s);
+                        let ky = tr.top as f32 + ((tr.bottom - tr.top) as f32 - knob_s) * 0.5;
+                        let knob = add_knob_visual(
+                            c,
+                            &s_layers,
+                            kx,
+                            ky,
+                            knob_s,
+                            rgba(255, 255, 255, 250),
+                            rgba(0, 0, 0, 36),
+                        )?;
+                        live_mixer.insert(
+                            sess.id.clone(),
+                            LiveSliderVisuals {
+                                fill_geom,
+                                knob,
+                                pct_holder,
+                                mute_holder,
+                                track_left: tr.left as f32,
+                                track_w: tw,
+                                track_h: th,
+                                knob_y: ky,
+                                knob_s,
+                                pct_anchor,
+                                mute_rect,
+                                ink,
+                                last_muted: is_muted,
+                                mute_glyph_on: '\u{E74F}',
+                                unmute_glyph: '\u{E995}',
+                                mute_font_px: 10.5,
+                            },
+                        );
+                    }
+                } else {
+                    for (idx, (raw_rect, action)) in self.layout.sub_rows.iter().enumerate() {
+                        render_sub_row(&page_layers, shift_rect(*raw_rect), idx, action)?;
+                    }
                 }
             }
         }
 
-        Ok((root, page_holder, live_volume))
+        Ok(BuiltControlVisuals {
+            root,
+            page_content: page_holder,
+            live_volume,
+            sound_scroll,
+            live_mixer,
+        })
     }
 }
 
@@ -1839,13 +2428,17 @@ fn animate_surface(
     gfx: &Gfx,
     visual: &ContainerVisual,
     scale: f32,
+    anchor: PopupAnchor,
     anim: PendingAnimation,
 ) -> Result<()> {
     let c = &gfx.compositor;
     let ease =
         c.CreateCubicBezierEasingFunction(Vector2::new(0.16, 1.0), Vector2::new(0.3, 1.0))?;
     let (ms, start_x, start_y, start_opacity) = match anim {
-        PendingAnimation::Open => (OPEN_ANIM_MS, 0.0, -10.0 * scale, 0.0f32),
+        PendingAnimation::Open => {
+            let (ox, oy) = anchor.open_slide_offset(10.0 * scale);
+            (OPEN_ANIM_MS, ox, oy, 0.0f32)
+        }
         PendingAnimation::SlideForward => (PAGE_ANIM_MS, 18.0 * scale, 0.0, 0.25f32),
         PendingAnimation::SlideBack => (PAGE_ANIM_MS, -18.0 * scale, 0.0, 0.25f32),
     };
@@ -1859,20 +2452,20 @@ fn animate_surface(
     fade.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease)?;
     visual.StartAnimation(h!("Opacity"), &fade)?;
 
+    let base = visual.Offset()?;
     if start_y.abs() > 0.1 {
         let slide_y = c.CreateScalarKeyFrameAnimation()?;
         slide_y.SetDuration(dur)?;
-        slide_y.InsertKeyFrame(0.0, start_y)?;
-        slide_y.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease)?;
+        slide_y.InsertKeyFrame(0.0, base.Y + start_y)?;
+        slide_y.InsertKeyFrameWithEasingFunction(1.0, base.Y, &ease)?;
         visual.StartAnimation(h!("Offset.Y"), &slide_y)?;
     }
 
     if start_x.abs() > 0.1 {
-        let base_x = visual.Offset()?.X;
         let slide_x = c.CreateScalarKeyFrameAnimation()?;
         slide_x.SetDuration(dur)?;
-        slide_x.InsertKeyFrame(0.0, base_x + start_x)?;
-        slide_x.InsertKeyFrameWithEasingFunction(1.0, base_x, &ease)?;
+        slide_x.InsertKeyFrame(0.0, base.X + start_x)?;
+        slide_x.InsertKeyFrameWithEasingFunction(1.0, base.X, &ease)?;
         visual.StartAnimation(h!("Offset.X"), &slide_x)?;
     }
     Ok(())
@@ -1884,18 +2477,33 @@ pub(crate) fn spawn_snapshot_read(popup_hwnd: HWND) {
         .name("muelle-cc-snapshot".into())
         .spawn(move || {
             let snap = cc::read_snapshot();
-            let boxed = Box::into_raw(Box::new(snap)) as isize;
+            let mut session_icons = HashMap::new();
+            for sess in &snap.audio_sessions {
+                if let Some(path) = sess.exe_path.as_deref()
+                    && !session_icons.contains_key(&sess.id)
+                    && let Some(img) = icons::load_icon(path, 24)
+                        .ok()
+                        .or_else(|| icons::load_file_image(Path::new(path), 24))
+                {
+                    session_icons.insert(sess.id.clone(), Arc::new(img));
+                }
+            }
+            let payload = SnapshotPayload {
+                snap,
+                session_icons,
+            };
+            let boxed = Box::into_raw(Box::new(payload)) as isize;
             post_window_event(SNAPSHOT_READY, HWND(source as *mut _), boxed);
         })
         .ok();
 }
 
-pub(crate) fn take_snapshot(ptr: isize) -> Option<QuickSettingsSnapshot> {
+pub(crate) fn take_snapshot(ptr: isize) -> Option<SnapshotPayload> {
     if ptr == 0 {
         return None;
     }
     // SAFETY: Paired with Box::into_raw in `spawn_snapshot_read`.
-    Some(unsafe { *Box::from_raw(ptr as *mut QuickSettingsSnapshot) })
+    Some(unsafe { *Box::from_raw(ptr as *mut SnapshotPayload) })
 }
 
 pub(crate) fn media_control_for(action: &ControlAction) -> Option<MediaControl> {
@@ -1999,7 +2607,11 @@ unsafe extern "system" fn cc_window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPA
             post_window_event(POPUP_EVENT, hwnd, l.0 as u32 as isize);
             return LRESULT(0);
         }
-        WM_MOUSEWHEEL => return LRESULT(0),
+        WM_MOUSEWHEEL => {
+            let delta = ((w.0 >> 16) as u16) as isize;
+            post_window_event(POPUP_WHEEL, hwnd, delta);
+            return LRESULT(0);
+        }
         WM_KEYDOWN => {
             if w.0 as u16 == VK_ESCAPE.0 {
                 post_window_event(POPUP_EVENT, hwnd, ACTION_CLOSE);
@@ -2034,10 +2646,11 @@ mod tests {
             right: 1920,
             bottom: 28,
         };
+        let anchor = PopupAnchor::from_menu_bar(screen, bar, true);
         let cfg = ControlCenterDetailedConfig::default();
 
         // Main page with media card creates separated media card above main card + Sound Output/Project/Accessibility hits.
-        let main = ControlLayout::compute(screen, bar, 1.0, &cfg, ControlPage::Main, true, 2);
+        let main = ControlLayout::compute(anchor, 1.0, &cfg, ControlPage::Main, true, 2);
         let Some(mc) = main.media_card else {
             panic!("media card present when show_media_card is enabled");
         };
@@ -2051,21 +2664,33 @@ mod tests {
             y: (vr.track_rect.top + vr.track_rect.bottom) / 2,
         };
         assert_eq!(main.hit(pct_pt, &[]), Some(ControlAction::SetVolume(50)));
+        // Active drag tracks horizontal X position even if pointer drifts vertically above or below the track.
+        let drifted_above = POINT {
+            x: vr.track_rect.right,
+            y: vr.track_rect.top - 90,
+        };
+        assert_eq!(
+            main.hit_active_drag(&ActiveSliderDrag::Master, drifted_above),
+            Some(SliderChange::Master(100))
+        );
 
-        // Sound Output subpage lists devices and maps rows to device IDs cleanly.
+        // Sound Output subpage lists devices + per-app Volume Mixer rows and maps hits accurately.
         let devs = vec![cc::AudioOutputDevice {
             id: "spk-1".into(),
             name: "Speakers".into(),
             is_default: true,
         }];
-        let snd = ControlLayout::compute(
-            screen,
-            bar,
+        let sessions = vec!["system".to_owned(), r"c:\apps\spotify.exe".to_owned()];
+        let snd = ControlLayout::compute_with_sessions(
+            anchor,
             1.0,
             &cfg,
             ControlPage::SoundOutput,
             false,
             devs.len(),
+            &sessions,
+            true,
+            true,
         );
         let r0 = snd.sub_rows[0].0;
         let pt = POINT {
@@ -2076,15 +2701,37 @@ mod tests {
             snd.hit(pt, &devs),
             Some(ControlAction::SelectAudioOutput("spk-1".into()))
         );
+        assert_eq!(snd.mixer_rows.len(), 2);
+        let mute_pt = POINT {
+            x: (snd.mixer_rows[1].mute_btn.left + snd.mixer_rows[1].mute_btn.right) / 2,
+            y: (snd.mixer_rows[1].mute_btn.top + snd.mixer_rows[1].mute_btn.bottom) / 2,
+        };
+        assert_eq!(
+            snd.hit(mute_pt, &devs),
+            Some(ControlAction::ToggleAppMute(
+                r"c:\apps\spotify.exe".to_owned()
+            ))
+        );
+        let app_slider_drag = POINT {
+            x: snd.mixer_rows[1].track_rect.left,
+            y: snd.mixer_rows[1].track_rect.bottom + 80,
+        };
+        assert_eq!(
+            snd.hit_active_drag(
+                &ActiveSliderDrag::App(r"c:\apps\spotify.exe".to_owned()),
+                app_slider_drag
+            ),
+            Some(SliderChange::App(r"c:\apps\spotify.exe".to_owned(), 0))
+        );
 
-        let no_radios = ControlLayout::compute_with_radios(
-            screen,
-            bar,
+        let no_radios = ControlLayout::compute_with_sessions(
+            anchor,
             1.0,
             &cfg,
             ControlPage::Main,
             false,
             0,
+            &[],
             false,
             false,
         );

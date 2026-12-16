@@ -405,5 +405,20 @@
   "startCatUtilities": "Утилиты",
   "startCatOther": "Другое",
   "startMenuCategoryHide": "Скрыть",
-  "startMenuCategoryRestore": "Восстановить"
+  "startMenuCategoryRestore": "Восстановить",
+  "dockStatusTitle": "Значки состояния и верхней панели",
+  "dockStatusHint": "Выберите, где отображается каждый элемент: на верхней панели, на Dock или в углах экрана.",
+  "dockPosMenuBar": "Верхняя панель",
+  "dockPosHidden": "Скрыто",
+  "dockStatusControlCenter": "Пункт управления",
+  "dockStatusSound": "Звук и микшер громкости",
+  "dockStatusNetwork": "Сеть / Ethernet",
+  "dockStatusBluetooth": "Bluetooth",
+  "dockStatusBattery": "Батарея",
+  "dockStatusNotifications": "Уведомления",
+  "dockStatusSearch": "Поиск",
+  "dockStatusTaskView": "Представление задач",
+  "dockStatusWidgets": "Виджеты",
+  "runAsAdmin": "Запускать Muelle от имени администратора",
+  "runAsAdminHint": "Даёт права администратора для работы Alt+Tab, Win+Tab и Dock в окнах с повышенными правами (например, Диспетчер задач). При включении запросит UAC."
 }

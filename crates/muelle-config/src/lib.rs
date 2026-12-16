@@ -112,6 +112,10 @@ pub struct Config {
     pub dock_sync_taskbar_pins: bool,
     /// Hide Windows installers and UI/overlay system hosts (PickerHost, ScreenClippingHost, msiexec, etc.) from the Dock unless explicitly pinned.
     pub dock_hide_system_hosts: bool,
+    /// Placement of status controls that can live in the Menu Bar, Dock corners, inside the Dock, or be hidden.
+    pub dock_status_items: DockStatusItemsConfig,
+    /// Opt-in: launch Muelle elevated (Administrator) so Alt+Tab/Win+Tab/Dock work over elevated tools like Task Manager.
+    pub run_as_admin: bool,
     /// Keep Menu Bar work-area clearance active so open apps stay below the top bar even in Automatic/Intelligent hiding.
     pub menu_bar_keep_windows_below: bool,
     /// Customize menu bar background color (`#RRGGBB`) while Automatic or Intelligent hiding is active.
@@ -459,6 +463,84 @@ pub enum DockWidgetPosition {
     #[default]
     #[serde(other)]
     DockRight,
+}
+
+/// Placement choice for status items that can live in the top Menu Bar,
+/// around the Dock, or be hidden completely.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StatusItemPlacement {
+    FarLeft,
+    DockLeft,
+    DockRight,
+    FarRight,
+    Hidden,
+    #[default]
+    #[serde(other)]
+    MenuBar,
+}
+
+impl StatusItemPlacement {
+    #[must_use]
+    pub const fn is_in_menu_bar(self) -> bool {
+        matches!(self, Self::MenuBar)
+    }
+
+    #[must_use]
+    pub const fn dock_position(self) -> Option<DockWidgetPosition> {
+        match self {
+            Self::FarLeft => Some(DockWidgetPosition::FarLeft),
+            Self::DockLeft => Some(DockWidgetPosition::DockLeft),
+            Self::DockRight => Some(DockWidgetPosition::DockRight),
+            Self::FarRight => Some(DockWidgetPosition::FarRight),
+            Self::MenuBar | Self::Hidden => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_dock_position(pos: DockWidgetPosition) -> Self {
+        match pos {
+            DockWidgetPosition::FarLeft => Self::FarLeft,
+            DockWidgetPosition::DockLeft => Self::DockLeft,
+            DockWidgetPosition::DockRight => Self::DockRight,
+            DockWidgetPosition::FarRight => Self::FarRight,
+        }
+    }
+}
+
+/// Per-item placement configuration for status widgets movable from Menu Bar to Dock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[serde(rename_all = "camelCase")]
+pub struct DockStatusItemsConfig {
+    pub control_center: StatusItemPlacement,
+    pub sound: StatusItemPlacement,
+    pub network: StatusItemPlacement,
+    pub bluetooth: StatusItemPlacement,
+    pub battery: StatusItemPlacement,
+    pub notifications: StatusItemPlacement,
+    pub search: StatusItemPlacement,
+    pub task_view: StatusItemPlacement,
+    pub widgets: StatusItemPlacement,
+}
+
+impl DockStatusItemsConfig {
+    #[must_use]
+    pub fn has_any_on_dock(self) -> bool {
+        [
+            self.control_center,
+            self.sound,
+            self.network,
+            self.bluetooth,
+            self.battery,
+            self.notifications,
+            self.search,
+            self.task_view,
+            self.widgets,
+        ]
+        .into_iter()
+        .any(|p| p.dock_position().is_some())
+    }
 }
 
 pub const ICON_SIZE_RANGE: (u32, u32) = (24, 96);
@@ -813,6 +895,8 @@ impl Default for Config {
             dock_hiding_opacity: None,
             dock_sync_taskbar_pins: false,
             dock_hide_system_hosts: true,
+            dock_status_items: DockStatusItemsConfig::default(),
+            run_as_admin: false,
             menu_bar_keep_windows_below: true,
             menu_bar_hiding_background: None,
             menu_bar_hiding_opacity: None,
@@ -2123,6 +2207,27 @@ mod tests {
         assert!(!mirror.menubar.right_items.widgets);
         assert!(!mirror.menubar.right_items.task_view);
         assert!(mirror.menubar.right_items.network);
+
+        let mut moved = Config::default();
+        assert!(!moved.run_as_admin);
+        assert!(!moved.dock_status_items.has_any_on_dock());
+        moved.dock_status_items.sound = StatusItemPlacement::DockRight;
+        moved.dock_status_items.notifications = StatusItemPlacement::FarRight;
+        moved.dock_status_items.search = StatusItemPlacement::Hidden;
+        moved.run_as_admin = true;
+        mirror.sync_from_config(&moved);
+        assert!(moved.dock_status_items.has_any_on_dock());
+        assert_eq!(
+            StatusItemPlacement::DockRight.dock_position(),
+            Some(DockWidgetPosition::DockRight)
+        );
+        assert!(!StatusItemPlacement::DockRight.is_in_menu_bar());
+        assert!(StatusItemPlacement::MenuBar.is_in_menu_bar());
+        assert_eq!(mirror.dock.status_items, moved.dock_status_items);
+
+        let roundtrip: Config = serde_json::from_str(&serde_json::to_string(&moved)?)?;
+        assert_eq!(roundtrip.dock_status_items, moved.dock_status_items);
+        assert!(roundtrip.run_as_admin);
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

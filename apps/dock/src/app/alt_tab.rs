@@ -234,6 +234,7 @@ impl App {
         );
         muelle_shell::winkey::set_win_tab_enabled(self.win_tab_active());
         muelle_shell::winkey::set_enabled(self.config.start_menu_custom);
+        muelle_shell::winkey::set_shortcut_mask(self.win_shortcut_mask());
         let zoom_omega =
             (4200.0 / self.detailed.dock.weather_hover_ms.max(40) as f32).clamp(8.0, 80.0);
         self.weather.hover_zoom.omega = zoom_omega;

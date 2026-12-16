@@ -405,5 +405,20 @@
   "startCatUtilities": "Utilidades",
   "startCatOther": "Otros",
   "startMenuCategoryHide": "Ocultar",
-  "startMenuCategoryRestore": "Restaurar"
+  "startMenuCategoryRestore": "Restaurar",
+  "dockStatusTitle": "Iconos de estado y barra superior",
+  "dockStatusHint": "Elige si cada icono permanece en la barra superior o se mueve al Dock o a las esquinas.",
+  "dockPosMenuBar": "Barra superior",
+  "dockPosHidden": "Oculto",
+  "dockStatusControlCenter": "Centro de control",
+  "dockStatusSound": "Sonido y mezclador de volumen",
+  "dockStatusNetwork": "Red / Ethernet",
+  "dockStatusBluetooth": "Bluetooth",
+  "dockStatusBattery": "Batería",
+  "dockStatusNotifications": "Notificaciones",
+  "dockStatusSearch": "Buscar",
+  "dockStatusTaskView": "Vista de tareas",
+  "dockStatusWidgets": "Widgets",
+  "runAsAdmin": "Ejecutar Muelle como administrador",
+  "runAsAdminHint": "Otorga permisos de administrador para gestionar apps elevadas (como el Administrador de tareas) en Alt+Tab, Win+Tab y el Dock. Solicitará UAC al activarse."
 }

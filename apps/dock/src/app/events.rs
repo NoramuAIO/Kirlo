@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::Result;
 use muelle_shell::{launcher, power, taskbar, tracker};
 use windows::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     System::Ole::DROPEFFECT,
     UI::{
         Accessibility::HWINEVENTHOOK,
@@ -13,13 +13,13 @@ use windows::Win32::{
         WindowsAndMessaging::{
             DefWindowProcW, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_LOCATIONCHANGE,
             EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-            EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, HMENU, KillTimer, MA_ACTIVATE,
-            MA_NOACTIVATE, OBJID_WINDOW, PostMessageW, PostQuitMessage, SPI_SETDESKWALLPAPER,
-            SetTimer, WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-            WM_DWMCOLORIZATIONCOLORCHANGED, WM_INITMENUPOPUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
-            WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP,
-            WM_SETCURSOR, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMER, WM_WTSSESSION_CHANGE,
-            WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+            EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, GetWindowRect, HMENU, KillTimer,
+            MA_ACTIVATE, MA_NOACTIVATE, OBJID_WINDOW, PostMessageW, PostQuitMessage,
+            SPI_SETDESKWALLPAPER, SetTimer, WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE,
+            WM_DPICHANGED, WM_DROPFILES, WM_DWMCOLORIZATIONCOLORCHANGED, WM_INITMENUPOPUP,
+            WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
+            WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMER,
+            WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
         },
     },
 };
@@ -37,7 +37,8 @@ use super::{
     PINS_DELAY_MS, PINS_TIMER, PREVIEW_TIMER, REFRESH_DELAY_MS, REFRESH_TIMER, SHELL_HOOK,
     SPI_SETWORKAREA, SPRING_TIMER, SWITCHER_TIMER, SYNC_DELAY_MS, SYNC_TIMER, TASKBAR_CREATED,
     TASKBAR_DELAY_MS, TASKBAR_PREFS_CHANGED, TASKBAR_TAKEN, TASKBAR_TIMER, TRIM_TIMER,
-    UPDATE_TIMER, WELCOME_TIMER, WIN_TAB_KEY, WM_MOUSELEAVE, WM_POWERBROADCAST, app_busy,
+    UPDATE_TIMER, WELCOME_TIMER, WIN_SHORTCUT_KEY, WIN_TAB_KEY, WM_MOUSELEAVE, WM_POWERBROADCAST,
+    app_busy,
     feedback::query_bin_in_background,
     lifecycle::{is_tracked, main_window},
     with_app, with_app_then,
@@ -436,14 +437,18 @@ pub fn menu_bar_audio_changed() {
         if let Some(bar) = &mut app.menubar {
             bar.audio_changed(&app.gfx)?;
         }
+        app.sync_dock_status();
         app.sync_control_center()
     });
 }
 
 pub fn menu_bar_bluetooth_changed() {
-    with_app("Bluetooth", |app| match &mut app.menubar {
-        Some(bar) => bar.bluetooth_changed(&app.gfx),
-        None => Ok(()),
+    with_app("Bluetooth", |app| {
+        if let Some(bar) = &mut app.menubar {
+            bar.bluetooth_changed(&app.gfx)?;
+        }
+        app.sync_dock_status();
+        Ok(())
     });
 }
 
@@ -691,6 +696,7 @@ pub fn menu_bar_refresh() {
             bar.refresh(&app.gfx)?;
         }
         app.take_bar_cue();
+        app.sync_dock_status();
         Ok(())
     });
 }
@@ -708,6 +714,7 @@ pub fn menu_bar_tick() {
             bar.tick(&app.gfx)?;
         }
         app.take_bar_cue();
+        app.sync_dock_status();
         Ok(())
     });
 }
@@ -820,6 +827,37 @@ pub(super) unsafe extern "system" fn wndproc(
         }
         WM_TIMER if w.0 == DRAG_TIMER => with_app_then("arrastre", App::poll_drag),
         DROP_RUN => with_app_then("soltar archivos", |app| Ok(app.pending_drop.take())),
+        WM_DROPFILES => {
+            use windows::Win32::{
+                Graphics::Gdi::ClientToScreen,
+                UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint, HDROP},
+            };
+            let drop = HDROP(w.0 as *mut _);
+            let mut client_pt = POINT::default();
+            // SAFETY: Valid HDROP delivered with WM_DROPFILES; released via DragFinish.
+            let files = unsafe {
+                let _ = DragQueryPoint(drop, &mut client_pt);
+                let count = DragQueryFileW(drop, u32::MAX, None);
+                let mut list = Vec::with_capacity(count as usize);
+                for index in 0..count {
+                    let len = DragQueryFileW(drop, index, None) as usize;
+                    let mut buf = vec![0u16; len + 1];
+                    DragQueryFileW(drop, index, Some(&mut buf));
+                    list.push(String::from_utf16_lossy(&buf[..len]));
+                }
+                let _ = ClientToScreen(hwnd, &mut client_pt);
+                DragFinish(drop);
+                list
+            };
+            if !files.is_empty() {
+                with_app("soltar archivos (WM_DROPFILES)", |app| {
+                    let _ = app.on_drag_enter(files, client_pt)?;
+                    let _ = app.on_drop(client_pt)?;
+                    Ok(())
+                });
+            }
+            return LRESULT(0);
+        }
         WM_RBUTTONUP => with_app_then("menú", App::on_right_click),
         BIN_STATE => with_app("papelera", |app| app.set_bin_full(w.0 != 0)),
         TASKBAR_PREFS_CHANGED => {
@@ -829,7 +867,16 @@ pub(super) unsafe extern "system" fn wndproc(
             // SAFETY: `hwnd` is this live window on its owning UI thread.
             unsafe { SetTimer(Some(hwnd), BIN_TIMER, BIN_DELAY_MS, None) };
         }
-        WM_SETTINGCHANGE if w.0 == SPI_SETWORKAREA => {}
+        WM_SETTINGCHANGE if w.0 == SPI_SETWORKAREA => {
+            if !app_busy() {
+                let drifted = with_app_value("área de trabajo", |app| Ok(app.work_area_drifted()));
+                if drifted {
+                    unsafe {
+                        SetTimer(Some(main_window()), REFRESH_TIMER, REFRESH_DELAY_MS, None);
+                    }
+                }
+            }
+        }
         WM_SETTINGCHANGE if w.0 == SPI_SETDESKWALLPAPER.0 as usize => {
             // FindWindow can return either dock HWND. Both must accept Settings'
             // notification; broadcast duplicates share one queued brush update.
@@ -927,6 +974,10 @@ pub(super) unsafe extern "system" fn wndproc(
             with_app("Alt+Tab", App::check_task_switcher);
         }
         WM_TIMER if w.0 == FULLSCREEN_TIMER => {
+            // SAFETY: Stops 40ms recheck before re-evaluating fullscreen & clearance state.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), FULLSCREEN_TIMER);
+            }
             with_app("pantalla completa", App::update_fullscreen);
         }
         WM_TIMER if w.0 == SPRING_TIMER => {
@@ -947,6 +998,12 @@ pub(super) unsafe extern "system" fn wndproc(
         super::clock_widget::EVENT => with_app_then("reloj del dock", |app| {
             app.dock_clock_event(HWND(l.0 as *mut _), w.0)
         }),
+        super::dock_status::EVENT => with_app_then("estado del dock", |app| {
+            app.dock_status_event(HWND(l.0 as *mut _), w.0)
+        }),
+        super::dock_status::STATUS_CHANGED => {
+            with_app("cambio de estado del dock", App::dock_status_changed)
+        }
         WM_TIMER if w.0 == super::clock_widget::TIMER => {
             with_app("actualización de reloj del dock", App::dock_clock_tick)
         }
@@ -955,6 +1012,12 @@ pub(super) unsafe extern "system" fn wndproc(
                 app.notification_center_event(HWND(w.0 as *mut _), l.0)
             })
         }
+        crate::notification_center::POPUP_WHEEL => with_app("rueda en notificaciones", |app| {
+            app.notification_center_wheel(
+                w.0 as u16 as i16,
+                crate::popup_dismiss::unpack_point(l.0),
+            )
+        }),
         crate::notification_center::NOTIFS_READY => with_app("notificaciones", |app| {
             app.notification_center_loaded(HWND(w.0 as *mut _), l.0)
         }),
@@ -973,8 +1036,12 @@ pub(super) unsafe extern "system" fn wndproc(
         crate::start_menu::TOGGLE_KEY => with_app("tecla windows", App::toggle_start_menu),
         ALT_TAB_KEY => with_app_then("Alt+Tab Muelle", |app| app.alt_tab_key_event(w.0, l.0)),
         WIN_TAB_KEY => with_app("Win+Tab Muelle", App::toggle_task_view),
+        WIN_SHORTCUT_KEY => with_app("atajo de Windows", |app| app.on_win_shortcut(w.0 as u32)),
         crate::control_center::POPUP_EVENT => with_app_then("centro de control", |app| {
             app.control_center_event(HWND(w.0 as *mut _), l.0)
+        }),
+        crate::control_center::POPUP_WHEEL => with_app("rueda en centro de control", |app| {
+            app.control_center_wheel(HWND(w.0 as *mut _), l.0 as u16 as i16)
         }),
         crate::control_center::SNAPSHOT_READY => with_app("estado de control", |app| {
             app.control_center_snapshot_ready(HWND(w.0 as *mut _), l.0)
@@ -1000,6 +1067,9 @@ pub(super) unsafe extern "system" fn wndproc(
         crate::task_view::POPUP_EVENT => with_app_then("vista de tareas", |app| {
             app.task_view_window_event(HWND(w.0 as *mut _), l.0)
         }),
+        crate::popup_dismiss::POPUP_OUTSIDE_CLICK => with_app("clic fuera de menús", |app| {
+            app.on_popup_outside_click(w.0 as u32, crate::popup_dismiss::unpack_point(l.0))
+        }),
         CONFIGS_CHANGED => unsafe {
             let _ = SetTimer(Some(hwnd), CONFIGS_TIMER, CONFIGS_DELAY_MS, None);
         },
@@ -1019,20 +1089,25 @@ pub(super) unsafe extern "system" fn wndproc(
         WM_TIMER if w.0 == BREAK_TIMER => with_app("descanso", App::break_tick),
         // Unlocked: maybe the first time today (see `App::welcome`).
         WM_WTSSESSION_CHANGE if w.0 == WTS_SESSION_LOCK as usize => {
+            muelle_shell::winkey::reset_state();
             with_app("pausar mascota", |app| {
                 app.companion_locked(true);
                 app.weather_locked(true);
                 app.dock_clock_locked(true);
+                app.dock_status_locked(true);
                 Ok(())
             });
         }
         WM_WTSSESSION_CHANGE if w.0 == WTS_SESSION_UNLOCK as usize => {
+            muelle_shell::winkey::reset_state();
             with_app("desbloqueo", |app| {
                 app.companion_locked(false);
                 app.weather_locked(false);
                 app.dock_clock_locked(false);
+                app.dock_status_locked(false);
                 app.weather_resumed()?;
                 app.dock_clock_resumed()?;
+                app.dock_status_resumed()?;
                 app.arm_welcome();
                 Ok(())
             });
@@ -1103,6 +1178,7 @@ pub(super) unsafe extern "system" fn wndproc(
             with_app("suspender clima y reloj", |app| {
                 app.weather_suspended(true);
                 app.dock_clock_suspended(true);
+                app.dock_status_suspended(true);
                 Ok(())
             });
         }
@@ -1111,8 +1187,10 @@ pub(super) unsafe extern "system" fn wndproc(
                 app.taskbar_attempts = 0;
                 app.weather_suspended(false);
                 app.dock_clock_suspended(false);
+                app.dock_status_suspended(false);
                 app.weather_resumed()?;
                 app.dock_clock_resumed()?;
+                app.dock_status_resumed()?;
                 // Asleep was a pause; awake may be the first time today.
                 app.suspend_companion();
                 app.sync_companion();
@@ -1182,6 +1260,183 @@ pub(super) unsafe extern "system" fn wndproc(
         _ => return unsafe { DefWindowProcW(hwnd, msg, w, l) },
     }
     LRESULT(0)
+}
+
+fn hwnd_contains_point(hwnd: HWND, pt: POINT) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut rect = RECT::default();
+    // SAFETY: `rect` is a valid out-pointer on the UI thread.
+    unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok()
+        && pt.x >= rect.left
+        && pt.x < rect.right
+        && pt.y >= rect.top
+        && pt.y < rect.bottom
+}
+
+impl App {
+    pub(super) fn has_dismissible_popup(&self) -> bool {
+        self.start_menu.is_some()
+            || self.weather.popup.is_some()
+            || self.notif_center.is_some()
+            || self.control_center.is_some()
+            || self.accessory_widget.is_some()
+            || self.hidden_icons.is_some()
+            || self.group_view.is_some()
+            || self.preview.is_some()
+            || self.task_view.is_some()
+            || self.alt_tab.is_some()
+    }
+
+    pub(super) fn sync_popup_outside_click_hook(&mut self) {
+        let should_watch = self.has_dismissible_popup();
+        match (should_watch, self.popup_outside_watch.is_some()) {
+            (true, false) => {
+                self.popup_outside_watch =
+                    crate::popup_dismiss::PopupOutsideClickWatch::install(self.input);
+            }
+            (false, true) => {
+                self.popup_outside_watch = None;
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn on_popup_outside_click(&mut self, msg: u32, pt: POINT) -> Result<()> {
+        if self.menu_open || crate::start_menu::CONTEXT_MENU_OPEN.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let lmb_down = msg == WM_LBUTTONDOWN;
+        let dock_status_trigger = if lmb_down {
+            self.dock_status_trigger_at(pt)
+        } else {
+            None
+        };
+        let bar_trigger = self
+            .menubar
+            .as_ref()
+            .and_then(|bar| bar.popup_trigger_at(pt))
+            .or(dock_status_trigger);
+        let on_dock_input = lmb_down && hwnd_contains_point(self.input, pt);
+        let on_weather_card = lmb_down
+            && self
+                .weather
+                .card
+                .as_ref()
+                .is_some_and(|c| hwnd_contains_point(c.hwnd(), pt));
+        let on_clock_card = lmb_down
+            && self
+                .dock_clock
+                .card
+                .as_ref()
+                .is_some_and(|c| hwnd_contains_point(c.hwnd(), pt));
+
+        if let Some(menu) = &mut self.start_menu {
+            let in_cat = menu
+                .category_widget
+                .as_ref()
+                .is_some_and(|c| hwnd_contains_point(c.hwnd(), pt));
+            if !in_cat {
+                if hwnd_contains_point(menu.hwnd(), pt) {
+                    menu.category_widget = None;
+                } else if !on_dock_input
+                    && !(lmb_down && bar_trigger == Some(crate::menubar::PopupTriggerKind::Search))
+                {
+                    self.start_menu = None;
+                    let _ = self.hide_if_unused();
+                }
+            }
+        }
+
+        if self
+            .weather
+            .popup
+            .as_ref()
+            .is_some_and(|p| !hwnd_contains_point(p.hwnd(), pt))
+            && !on_weather_card
+        {
+            self.weather.popup = None;
+        }
+
+        if self
+            .notif_center
+            .as_ref()
+            .is_some_and(|nc| !hwnd_contains_point(nc.hwnd(), pt))
+            && !on_clock_card
+            && !(lmb_down
+                && bar_trigger == Some(crate::menubar::PopupTriggerKind::NotificationCenter))
+        {
+            self.notif_center = None;
+        }
+
+        if self
+            .control_center
+            .as_ref()
+            .is_some_and(|cc| !hwnd_contains_point(cc.hwnd(), pt))
+            && !(lmb_down && bar_trigger == Some(crate::menubar::PopupTriggerKind::ControlCenter))
+        {
+            self.control_center = None;
+        }
+
+        if self
+            .accessory_widget
+            .as_ref()
+            .is_some_and(|aw| !hwnd_contains_point(aw.hwnd(), pt))
+            && !(lmb_down && bar_trigger == Some(crate::menubar::PopupTriggerKind::AccessoryWidget))
+        {
+            self.accessory_widget = None;
+        }
+
+        if self
+            .hidden_icons
+            .as_ref()
+            .is_some_and(|hi| !hwnd_contains_point(hi.hwnd(), pt))
+            && !(lmb_down && bar_trigger == Some(crate::menubar::PopupTriggerKind::HiddenIcons))
+        {
+            self.hidden_icons = None;
+        }
+
+        if self
+            .group_view
+            .as_ref()
+            .is_some_and(|gv| !hwnd_contains_point(gv.hwnd(), pt))
+            && !on_dock_input
+        {
+            self.close_group_view();
+        }
+
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|pv| !hwnd_contains_point(pv.hwnd(), pt))
+            && !on_dock_input
+        {
+            self.close_preview();
+        }
+
+        if self
+            .task_view
+            .as_ref()
+            .is_some_and(|tv| !hwnd_contains_point(tv.hwnd(), pt))
+            && !(lmb_down && bar_trigger == Some(crate::menubar::PopupTriggerKind::TaskView))
+            && self.task_view.take().is_some()
+        {
+            let _ = self.stop_following();
+            let _ = self.hide_if_unused();
+        }
+
+        if self
+            .alt_tab
+            .as_ref()
+            .is_some_and(|at| !hwnd_contains_point(at.hwnd(), pt))
+        {
+            self.alt_tab = None;
+            muelle_shell::winkey::set_alt_tab_active(false);
+        }
+
+        Ok(())
+    }
 }
 
 #[cfg(test)]

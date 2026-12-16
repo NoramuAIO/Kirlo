@@ -56,22 +56,6 @@ const baseDetailed = {
     showSeparators: true,
     hidingBackground: null,
     hidingOpacity: null,
-    rightItems: {
-      clock: true,
-      controlCenter: true,
-      privacy: true,
-      search: true,
-      bluetooth: true,
-      network: true,
-      sound: true,
-      battery: true,
-      accessories: true,
-      inputLanguage: true,
-      trayIcons: true,
-      hiddenIcons: true,
-      taskView: true,
-      widgets: true,
-    },
   },
   menubar: {
     heightPx: 28,
@@ -1963,4 +1947,30 @@ test("weather city input shows saved city, and dock pin sync, custom toasts, dir
     await settle();
     assert.deepEqual(menuView.calls.at(-1), { notificationsCustomToasts: false });
   } finally { unmountMenu(); }
+});
+
+test("dock status item placement selectors and runAsAdmin toggle save cleanly across locales", async () => {
+  for (const lang of Object.values(texts)) {
+    assert.ok(lang.dockStatusTitle);
+    assert.ok(lang.dockStatusSound);
+    assert.ok(lang.runAsAdmin);
+  }
+  const dockView = fixture("dock", {});
+  const unmountDock = await dockView.mount();
+  try {
+    dockView.change(texts.en.dockStatusSound, "dockRight");
+    dockView.fire(32);
+    await settle();
+    assert.equal(dockView.calls.at(-1).dockStatusItems.sound, "dockRight");
+    assert.equal(dockView.calls.at(-1).dockStatusItems.controlCenter, "menuBar");
+  } finally { unmountDock(); }
+
+  const systemView = fixture("system", { runAsAdmin: false });
+  const unmountSys = await systemView.mount();
+  try {
+    systemView.change(texts.en.runAsAdmin, true);
+    systemView.fire(32);
+    await settle();
+    assert.deepEqual(systemView.calls.at(-1), { runAsAdmin: true });
+  } finally { unmountSys(); }
 });

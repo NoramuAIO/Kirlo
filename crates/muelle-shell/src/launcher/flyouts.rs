@@ -92,6 +92,10 @@ pub(super) fn dismiss(panel: HWND) -> bool {
         // The user's click may already have dismissed it. No Escape is needed.
         return true;
     }
+    // Never send Escape while Ctrl/Alt/Shift is held (Ctrl+Esc opens Windows Start!).
+    if super::any_modifier_held() {
+        return false;
+    }
     let keys = [0, KEYEVENTF_KEYUP.0].map(|flags| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -109,6 +113,13 @@ pub(super) fn dismiss(panel: HWND) -> bool {
         || unsafe { SendInput(&keys, size_of::<INPUT>() as i32) } == keys.len() as u32,
         Duration::from_millis(300),
     )
+}
+
+pub(super) fn dismiss_current() -> bool {
+    let Some(panel) = foreground() else {
+        return true;
+    };
+    dismiss(panel)
 }
 
 fn dismiss_with(

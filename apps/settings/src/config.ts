@@ -24,6 +24,18 @@ export type MascotCharacter =
   | "santa";
 export type DockPosition = "left" | "bottom" | "right";
 export type DockWidgetPosition = "farLeft" | "dockLeft" | "dockRight" | "farRight";
+export type StatusItemPlacement = DockWidgetPosition | "menuBar" | "hidden";
+export interface DockStatusItemsConfig {
+  controlCenter: StatusItemPlacement;
+  sound: StatusItemPlacement;
+  network: StatusItemPlacement;
+  bluetooth: StatusItemPlacement;
+  battery: StatusItemPlacement;
+  notifications: StatusItemPlacement;
+  search: StatusItemPlacement;
+  taskView: StatusItemPlacement;
+  widgets: StatusItemPlacement;
+}
 export type DockDensity = "compact" | "normal" | "spacious";
 export type DockAutoHideSpeed = "smooth" | "normal" | "fast";
 /** View of the existing two settings; saved atomically as a mutually exclusive pair. */
@@ -87,7 +99,7 @@ export interface DockDetailedConfig {
   weatherPosition: DockWidgetPosition;
   showClock: boolean;
   clockPosition: DockWidgetPosition;
-  rightItems: MenuBarRightItemsConfig;
+  statusItems?: DockStatusItemsConfig;
 }
 export interface MenuBarDetailedConfig {
   heightPx: number;
@@ -314,6 +326,8 @@ export interface Config {
   weatherPosition?: DockWidgetPosition;
   dockClock?: boolean;
   dockClockPosition?: DockWidgetPosition;
+  dockStatusItems?: DockStatusItemsConfig;
+  runAsAdmin?: boolean;
   weatherTemperatureUnit?: WeatherTemperatureUnit;
   weatherLocation?: WeatherLocation | null;
   weatherAutoCity?: WeatherCity | null;

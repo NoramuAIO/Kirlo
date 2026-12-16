@@ -405,5 +405,20 @@
   "startCatUtilities": "Utilitários",
   "startCatOther": "Outros",
   "startMenuCategoryHide": "Ocultar",
-  "startMenuCategoryRestore": "Restaurar"
+  "startMenuCategoryRestore": "Restaurar",
+  "dockStatusTitle": "Ícones de status e barra superior",
+  "dockStatusHint": "Escolha se cada ícone fica na barra superior ou vai para o Dock ou para os cantos da tela.",
+  "dockPosMenuBar": "Barra superior",
+  "dockPosHidden": "Oculto",
+  "dockStatusControlCenter": "Central de Controle",
+  "dockStatusSound": "Som e mixer de volume",
+  "dockStatusNetwork": "Rede / Ethernet",
+  "dockStatusBluetooth": "Bluetooth",
+  "dockStatusBattery": "Bateria",
+  "dockStatusNotifications": "Notificações",
+  "dockStatusSearch": "Pesquisar",
+  "dockStatusTaskView": "Visão de Tarefas",
+  "dockStatusWidgets": "Widgets",
+  "runAsAdmin": "Executar o Muelle como administrador",
+  "runAsAdminHint": "Concede privilégios de administrador para o Alt+Tab, Win+Tab e ações do Dock funcionarem em apps elevados (como o Gerenciador de Tarefas). Solicita UAC ao ativar."
 }

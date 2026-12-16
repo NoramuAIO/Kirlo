@@ -22,6 +22,7 @@ mod category_widget;
 mod clock_widget;
 mod control_center;
 mod cursor;
+mod dock_status;
 mod dock_widgets;
 mod drop;
 mod edge_watch;
@@ -39,6 +40,8 @@ mod moments;
 mod multi_window_view;
 mod notification_center;
 mod overlays;
+mod popup_anchor;
+mod popup_dismiss;
 mod recovery;
 mod scene;
 mod shell_work;
@@ -54,7 +57,7 @@ mod weather;
 use std::env;
 
 use anyhow::{Context, Result, bail};
-use muelle_shell::{autostart, taskbar};
+use muelle_shell::{autostart, elevation, taskbar};
 use windows::{
     Win32::{
         Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
@@ -71,6 +74,8 @@ use windows::{
     core::{Owned, w},
 };
 
+const ELEVATED_HANDOFF_FLAG: &str = "--elevated-handoff";
+
 fn main() -> Result<()> {
     // Suppress system modal error dialogs (missing DLLs, missing ordinals in 3rd-party shell extensions).
     // SAFETY: Affects process-level error mode without side effects on memory or concurrency.
@@ -84,8 +89,9 @@ fn main() -> Result<()> {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        [] => run_dock(false),
-        [recovery::RECOVERED_FLAG] => run_dock(true),
+        [] => run_dock(false, false),
+        [recovery::RECOVERED_FLAG] => run_dock(true, false),
+        [ELEVATED_HANDOFF_FLAG] => run_dock(false, true),
         ["--quit"] => {
             app::request_quit();
             Ok(())
@@ -101,7 +107,14 @@ fn main() -> Result<()> {
         }
         ["--autostart", "on"] => {
             let exe = env::current_exe().context("no se pudo localizar muelle.exe")?;
-            Ok(autostart::set(Some(&exe.to_string_lossy()))?)
+            let run_as_admin = muelle_config::load(&muelle_config::default_path())
+                .ok()
+                .flatten()
+                .is_some_and(|cfg| cfg.run_as_admin);
+            Ok(autostart::set_with_elevation(
+                Some(&exe.to_string_lossy()),
+                run_as_admin,
+            )?)
         }
         ["--autostart", "off"] => Ok(autostart::set(None)?),
         [guard::FLAG, pid] => guard::run(pid.parse().context("pid no válido")?, false),
@@ -113,19 +126,47 @@ fn main() -> Result<()> {
         [accessories::FLAG, visibility] => accessories::worker_main(Some(visibility)),
         [accessories::USB_FLAG] => accessories::usb_worker_main(),
         [shell_work::FLAG] => shell_work::worker_main(),
+        [shell_work::FILE_FLAG, path] => shell_work::worker_main_file(path),
         _ => bail!("uso: muelle [--quit | --restore | --autostart on|off]"),
     }
 }
 
-fn run_dock(recovered: bool) -> Result<()> {
+fn run_dock(recovered: bool, handoff: bool) -> Result<()> {
+    if !handoff && !elevation::is_current_process_elevated() {
+        let want_admin = muelle_config::load(&muelle_config::default_path())
+            .ok()
+            .flatten()
+            .is_some_and(|cfg| cfg.run_as_admin);
+        if want_admin && elevation::relaunch_elevated(&[ELEVATED_HANDOFF_FLAG]).is_ok() {
+            return Ok(());
+        }
+    }
+
     // SAFETY: The static name is valid; the handle is released when the process exits.
-    let _single = unsafe { Owned::new(CreateMutexW(None, false, w!("Local\\Muelle.Dock"))?) };
+    let mut single = unsafe { Owned::new(CreateMutexW(None, false, w!("Local\\Muelle.Dock"))?) };
     // SAFETY: Reads the thread's last error immediately after the call.
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        if handoff {
+            for _ in 0..30 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                drop(single);
+                single =
+                    unsafe { Owned::new(CreateMutexW(None, false, w!("Local\\Muelle.Dock"))?) };
+                if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+                    return run_dock_with_mutex(single, recovered);
+                }
+            }
+        }
         guard::recover_existing()?;
         return Ok(());
     }
+    run_dock_with_mutex(single, recovered)
+}
 
+fn run_dock_with_mutex(
+    _single: Owned<windows::Win32::Foundation::HANDLE>,
+    recovered: bool,
+) -> Result<()> {
     recovery::configure(recovered);
     let startup = std::time::Instant::now();
     muelle_shell::log::line(&format!(

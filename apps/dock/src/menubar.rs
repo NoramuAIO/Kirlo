@@ -73,6 +73,7 @@ use crate::{
 };
 
 use controls::media_time;
+pub use events::PopupTriggerKind;
 use island::IslandGeometry;
 use paint::usage_row_height;
 

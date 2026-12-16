@@ -405,5 +405,20 @@
   "startCatUtilities": "यूटिलिटीज़",
   "startCatOther": "अन्य",
   "startMenuCategoryHide": "छिपाएँ",
-  "startMenuCategoryRestore": "बहाल करें"
+  "startMenuCategoryRestore": "बहाल करें",
+  "dockStatusTitle": "स्थिति आइकन और शीर्ष बार आइटम",
+  "dockStatusHint": "चुनें कि प्रत्येक स्थिति आइकन शीर्ष बार में रहे या डॉक अथवा स्क्रीन के कोनों में जाए।",
+  "dockPosMenuBar": "शीर्ष बार",
+  "dockPosHidden": "छिपा हुआ",
+  "dockStatusControlCenter": "नियंत्रण केंद्र",
+  "dockStatusSound": "ध्वनि और वॉल्यूम मिक्सर",
+  "dockStatusNetwork": "नेटवर्क / ईथरनेट",
+  "dockStatusBluetooth": "ब्लूटूथ",
+  "dockStatusBattery": "बैटरी",
+  "dockStatusNotifications": "अधिसूचनाएँ",
+  "dockStatusSearch": "खोज",
+  "dockStatusTaskView": "कार्य दृश्य",
+  "dockStatusWidgets": "विजेट्स",
+  "runAsAdmin": "Muelle को व्यवस्थापक के रूप में चलाएँ",
+  "runAsAdminHint": "Task Manager जैसे एलिवेटेड ऐप्स में Alt+Tab, Win+Tab और Dock संचालन के लिए व्यवस्थापक अधिकार देता है। चालू करने पर एक बार UAC पुष्टि माँगता है।"
 }

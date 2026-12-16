@@ -118,6 +118,27 @@ copia la sección de la versión que se publica a la release de GitHub.
   open before sending `Win+N`), suppressed `DWMWA_BORDER_COLOR` on Dock Clock,
   and fixed `Automatic` edge reveal recovery across fullscreen exits and stale
   hover states.
+- Hardened Windows keyboard hooks (`send_masked_win_up`, split Left/Right Win
+  tracking, modifier-guarded flyout dismiss, `UIA_ACTION_LOCK`) to eliminate
+  random native Start/menu opens and intercept `Ctrl+Win+V`, `Win+A`, `Win+N`,
+  and `Win+S` reliably while preserving `Win+V` clipboard history.
+- Tracked untitled console and elevated windows (`goodbyedpi.exe`, etc.) across
+  the Dock, Alt+Tab, and Win+Tab.
+- Fixed Always-Visible Dock edge clearance and empty gaps beneath maximized
+  windows; unified outside-click dismissal across all Muelle popups via a
+  low-level mouse hook with own-trigger click guards.
+- Isolated mouse-wheel scrolling over the Notification Center Calendar without
+  scrolling notifications, added Windows-like `Days -> Months (4×3) -> Years (4×4)`
+  calendar header zoom navigation, anchored Dock Clock / Dock Notification clicks
+  above/beside the clicked Dock item (`PopupAnchor`), and added a per-app Volume
+  Mixer inside Control Center's Sound Output subpage with smooth slider dragging.
+- Added per-item placement for Menu Bar status items (`dockStatusItems`:
+  Control Center, Sound, Network, Bluetooth, Battery, Notifications, Search,
+  Task View, and Widgets) between the Menu Bar, Dock slots/corners, or hidden,
+  plus optional opt-in Administrator mode (`runAsAdmin`) with UAC relaunch handoff,
+  `HighestAvailable` autostart task, UIPI message filters, `WM_DROPFILES` drop
+  fallback, and de-elevated child app launching, while removing the stray
+  `DockDetailedConfig.rightItems` TypeScript schema field.
 
 ### Español
 
@@ -226,6 +247,27 @@ copia la sección de la versión que se publica a la release de GitHub.
   suprimido `DWMWA_BORDER_COLOR` en el Reloj del Dock y mejorada la recuperación
   del modo `Automático` tras salir de pantalla completa o de estados de foco
   antiguos.
+- Reforzado el hook de teclado de Windows (`send_masked_win_up`, seguimiento
+  separado de Win izquierda/derecha, cierre seguro de menús y
+  `UIA_ACTION_LOCK`) para evitar aperturas aleatorias del Inicio de Windows e
+  interceptar `Ctrl+Win+V`, `Win+A`, `Win+N` y `Win+S` sin afectar a `Win+V`.
+- Incluidas ventanas de consola y procesos elevados sin título (`goodbyedpi.exe`,
+  etc.) en el Dock, Alt+Tab y Win+Tab.
+- Corregida la reserva del Dock Siempre visible y el hueco bajo ventanas
+  maximizadas; unificado el cierre al hacer clic fuera en todos los popups de
+  Muelle con bloqueo de doble activación en su propio botón.
+- Aislada la rueda del ratón sobre el calendario sin desplazar las
+  notificaciones, añadida vista de meses (`4×3`) y años (`4×4`) al pulsar el
+  encabezado del calendario, anclados los popups del reloj/notificaciones del
+  Dock junto al propio Dock (`PopupAnchor`) y añadido un mezclador de volumen por
+  aplicación en Salida de sonido del Centro de Control.
+- Añadida la reubicación por elemento de los iconos de estado (`dockStatusItems`:
+  Centro de Control, Sonido, Red, Bluetooth, Batería, Notificaciones, Búsqueda,
+  Vista de tareas y Widgets) entre barra superior, Dock/esquinas o oculto, más el
+  modo opcional de administrador (`runAsAdmin`) con relanzamiento UAC, tarea de
+  inicio `HighestAvailable`, filtros UIPI, respaldo `WM_DROPFILES` y lanzamiento
+  deselevado de apps, limpiando además el campo sobrante `rightItems` del
+  esquema TypeScript del Dock.
 
 ## [0.1.31]
 

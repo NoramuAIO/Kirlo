@@ -144,6 +144,7 @@ impl Fixture {
             toast_watch: None,
             alt_tab: None,
             task_view: None,
+            popup_outside_watch: None,
             winkey_hook: None,
             edge_watch: None,
             dock_display: None,
@@ -163,6 +164,7 @@ impl Fixture {
             companion: super::super::companion::State::default(),
             weather: super::super::weather::State::default(),
             dock_clock: super::super::clock_widget::State::default(),
+            dock_status: super::super::dock_status::State::default(),
             // Initial registration notifications establish the baseline after
             // the queue starts, without playing a startup charging/saver act.
             power_seen: None,

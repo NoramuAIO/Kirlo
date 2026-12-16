@@ -12,8 +12,11 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{KillTimer, SetTimer},
 };
 
-use crate::notification_center::{
-    CenterAction, CenterConfig, DecodedEvent, FOCUS_TIMER, NotificationCenter, decode_event,
+use crate::{
+    notification_center::{
+        CenterAction, CenterConfig, DecodedEvent, FOCUS_TIMER, NotificationCenter, decode_event,
+    },
+    popup_anchor::PopupAnchor,
 };
 
 use super::{App, Outside};
@@ -31,7 +34,7 @@ impl App {
         if self.notif_center.take().is_some() {
             return Ok(());
         }
-        if !self.config.menu_bar || !self.config.menu_bar_notification_center {
+        if !self.config.menu_bar_notification_center {
             return Ok(());
         }
         self.dismiss_floating_panels(false);
@@ -42,10 +45,10 @@ impl App {
             y: bar_bounds.top + 8,
         })
         .map_or(1.0, |monitor| monitor.scale);
+        let anchor = PopupAnchor::from_menu_bar(screen, bar_bounds, true);
         let center = NotificationCenter::open(
             &self.gfx,
-            screen,
-            bar_bounds,
+            anchor,
             scale,
             crate::appearance::notification_center(),
             self.center_config(),
@@ -56,37 +59,66 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn open_notification_center_from_dock(&mut self) -> Result<Option<Outside>> {
-        if self.config.menu_bar_notification_center
-            && let Some(mon) = muelle_shell::system::primary_monitor()
-        {
+    pub(super) fn open_notification_center_from_dock(
+        &mut self,
+        anchor_rect: Option<RECT>,
+    ) -> Result<Option<Outside>> {
+        if self.config.menu_bar_notification_center {
             if self.notif_center.take().is_some() {
                 return Ok(None);
             }
-            self.dismiss_floating_panels(false);
-            self.focus_timer
-                .set_default_minutes(self.detailed.calendar.focus_default_minutes);
-            let bar_bounds = self.menubar.as_ref().map_or(
-                RECT {
-                    left: mon.screen.left,
-                    top: mon.screen.top,
-                    right: mon.screen.right,
-                    bottom: mon.screen.top + 8,
-                },
-                |bar| bar.bounds(),
-            );
-            let center = NotificationCenter::open(
-                &self.gfx,
-                mon.screen,
-                bar_bounds,
-                mon.scale,
-                crate::appearance::notification_center(),
-                self.center_config(),
-                &self.notif_state,
-                &self.focus_timer,
-            )?;
-            self.notif_center = Some(center);
-            return Ok(None);
+            let effective_rect = anchor_rect.or_else(|| {
+                self.dock_clock
+                    .card
+                    .as_ref()
+                    .map(|c| c.key.placement.bounds)
+            });
+            let mon = effective_rect
+                .and_then(|r| {
+                    monitor_at(POINT {
+                        x: (r.left + r.right) / 2,
+                        y: (r.top + r.bottom) / 2,
+                    })
+                })
+                .or_else(muelle_shell::system::primary_monitor);
+            if let Some(mon) = mon {
+                self.dismiss_floating_panels(false);
+                self.focus_timer
+                    .set_default_minutes(self.detailed.calendar.focus_default_minutes);
+                let edge = self.stage.as_ref().map_or_else(
+                    || match self.config.dock_position {
+                        muelle_config::DockPosition::Left => muelle_core::frame::DockEdge::Left,
+                        muelle_config::DockPosition::Right => muelle_core::frame::DockEdge::Right,
+                        muelle_config::DockPosition::Bottom => muelle_core::frame::DockEdge::Bottom,
+                    },
+                    |stage| stage.frame.edge,
+                );
+                let anchor = if let Some(rect) = effective_rect {
+                    PopupAnchor::from_dock_rect(mon.screen, rect, edge)
+                } else {
+                    let bar_bounds = self.menubar.as_ref().map_or(
+                        RECT {
+                            left: mon.screen.left,
+                            top: mon.screen.top,
+                            right: mon.screen.right,
+                            bottom: mon.screen.top + 8,
+                        },
+                        |bar| bar.bounds(),
+                    );
+                    PopupAnchor::from_menu_bar(mon.screen, bar_bounds, true)
+                };
+                let center = NotificationCenter::open(
+                    &self.gfx,
+                    anchor,
+                    mon.scale,
+                    crate::appearance::notification_center(),
+                    self.center_config(),
+                    &self.notif_state,
+                    &self.focus_timer,
+                )?;
+                self.notif_center = Some(center);
+                return Ok(None);
+            }
         }
         let target = self
             .config
@@ -99,7 +131,7 @@ impl App {
     }
 
     pub(super) fn sync_notification_center(&mut self) -> Result<()> {
-        if !self.config.menu_bar || !self.config.menu_bar_notification_center {
+        if !self.config.menu_bar_notification_center {
             self.notif_center = None;
             return Ok(());
         }
@@ -111,6 +143,19 @@ impl App {
             center.cfg = cfg;
             center.look = look;
             center.rebuild(&self.gfx, &self.notif_state, &self.focus_timer)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn notification_center_wheel(&mut self, delta: i16, client_pt: POINT) -> Result<()> {
+        if let Some(center) = &mut self.notif_center {
+            center.handle_wheel(
+                &self.gfx,
+                &self.notif_state,
+                &self.focus_timer,
+                delta,
+                client_pt,
+            )?;
         }
         Ok(())
     }
@@ -247,9 +292,33 @@ impl App {
                             )?;
                         }
                     }
-                    CenterAction::JumpToday => {
+                    CenterAction::ZoomOutCalendar => {
                         if let Some(center) = &mut self.notif_center {
-                            center.jump_today(&self.gfx, &self.notif_state, &self.focus_timer)?;
+                            center.zoom_out_calendar(
+                                &self.gfx,
+                                &self.notif_state,
+                                &self.focus_timer,
+                            )?;
+                        }
+                    }
+                    CenterAction::SelectMonth(month) => {
+                        if let Some(center) = &mut self.notif_center {
+                            center.select_month(
+                                &self.gfx,
+                                month,
+                                &self.notif_state,
+                                &self.focus_timer,
+                            )?;
+                        }
+                    }
+                    CenterAction::SelectYear(year) => {
+                        if let Some(center) = &mut self.notif_center {
+                            center.select_year(
+                                &self.gfx,
+                                year,
+                                &self.notif_state,
+                                &self.focus_timer,
+                            )?;
                         }
                     }
                     CenterAction::FocusMinus => {
@@ -477,7 +546,7 @@ impl App {
                                 bar: bar.bounds(),
                             }));
                         }
-                        return self.open_notification_center_from_dock();
+                        return self.open_notification_center_from_dock(None);
                     }
                     None => {}
                 }

@@ -70,6 +70,7 @@ pub struct QuickSettingsSnapshot {
     pub narrator_on: bool,
     pub high_contrast_on: bool,
     pub audio_outputs: Vec<AudioOutputDevice>,
+    pub audio_sessions: Vec<crate::audio_mixer::AudioAppSession>,
 }
 
 /// Reads current Windows Control Center telemetry and active audio playback devices.
@@ -108,6 +109,7 @@ pub fn read_snapshot() -> QuickSettingsSnapshot {
         narrator_on,
         high_contrast_on: is_high_contrast(),
         audio_outputs: list_audio_outputs(),
+        audio_sessions: crate::audio_mixer::list_audio_sessions(),
     }
 }
 

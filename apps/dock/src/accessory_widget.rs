@@ -33,6 +33,7 @@ use windows_numerics::Vector2;
 use crate::{
     appearance::Look,
     gfx::{Gfx, Ink},
+    popup_anchor::PopupAnchor,
     scene::Theme,
     start_menu::{ACTION_CLOSE, add_rounded_box, add_sprite, contains, post_window_event, rect_f},
     strings,
@@ -64,13 +65,12 @@ pub struct AccessoryLayout {
 impl AccessoryLayout {
     #[must_use]
     pub fn compute(
-        screen: RECT,
-        anchor_x: i32,
-        bar_bottom: i32,
+        anchor: PopupAnchor,
         scale: f32,
         cfg: &AccessoryWidgetDetailedConfig,
         count: usize,
     ) -> Self {
+        let screen = anchor.screen;
         let px = |v: f32| (v * scale).round();
         let w = px(cfg.width_px).min((screen.right - screen.left - 24).max(200) as f32);
         let pad = px(14.0);
@@ -137,23 +137,15 @@ impl AccessoryLayout {
 
         let width_i = w.round() as i32;
         let height_i = y.round() as i32;
-        let margin = px(SCREEN_MARGIN) as i32;
-        let left = (anchor_x - width_i / 2).clamp(
-            screen.left + margin,
-            (screen.right - margin - width_i).max(screen.left),
-        );
-        let top = (bar_bottom + px(BAR_GAP) as i32).clamp(
-            screen.top + margin,
-            (screen.bottom - margin - height_i).max(screen.top + margin),
+        let bounds = anchor.place(
+            width_i,
+            height_i,
+            px(BAR_GAP) as i32,
+            px(SCREEN_MARGIN) as i32,
         );
 
         Self {
-            bounds: RECT {
-                left,
-                top,
-                right: left + width_i,
-                bottom: top + height_i,
-            },
+            bounds,
             width: w,
             height: y,
             header_rect,
@@ -165,9 +157,7 @@ impl AccessoryLayout {
 pub struct AccessoryWidget {
     hwnd: HWND,
     target: DesktopWindowTarget,
-    pub screen: RECT,
-    pub anchor_x: i32,
-    pub bar_bottom: i32,
+    pub anchor: PopupAnchor,
     pub scale: f32,
     pub look: Look,
     pub cfg: AccessoryWidgetDetailedConfig,
@@ -176,22 +166,15 @@ pub struct AccessoryWidget {
 }
 
 impl AccessoryWidget {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Popup construction maps anchor geometry, theme, config, and active devices"
-    )]
     pub fn open(
         gfx: &Gfx,
-        screen: RECT,
-        anchor_x: i32,
-        bar_bottom: i32,
+        anchor: PopupAnchor,
         scale: f32,
         look: Look,
         cfg: AccessoryWidgetDetailedConfig,
         devices: Vec<AccessoryDevice>,
     ) -> Result<Self> {
-        let layout =
-            AccessoryLayout::compute(screen, anchor_x, bar_bottom, scale, &cfg, devices.len());
+        let layout = AccessoryLayout::compute(anchor, scale, &cfg, devices.len());
         let hwnd = create_acc_window(layout.bounds)?;
         let target = unsafe {
             let enable = BOOL::from(true);
@@ -208,9 +191,7 @@ impl AccessoryWidget {
         let mut widget = Self {
             hwnd,
             target,
-            screen,
-            anchor_x,
-            bar_bottom,
+            anchor,
             scale,
             look,
             cfg,
@@ -244,14 +225,8 @@ impl AccessoryWidget {
     }
 
     pub fn rebuild(&mut self, gfx: &Gfx) -> Result<()> {
-        self.layout = AccessoryLayout::compute(
-            self.screen,
-            self.anchor_x,
-            self.bar_bottom,
-            self.scale,
-            &self.cfg,
-            self.devices.len(),
-        );
+        self.layout =
+            AccessoryLayout::compute(self.anchor, self.scale, &self.cfg, self.devices.len());
         let root = self.build_visuals(gfx)?;
         self.target.SetRoot(&root)?;
         Ok(())
@@ -554,8 +529,9 @@ mod tests {
             right: 1920,
             bottom: 1080,
         };
+        let anchor = PopupAnchor::from_menu_bar_point(screen, 1650, 28);
         let cfg = AccessoryWidgetDetailedConfig::default();
-        let layout = AccessoryLayout::compute(screen, 1650, 28, 1.0, &cfg, 2);
+        let layout = AccessoryLayout::compute(anchor, 1.0, &cfg, 2);
         assert_eq!(layout.cards.len(), 2);
         for card in &layout.cards {
             let Some(logo) = card.logo_rect else {

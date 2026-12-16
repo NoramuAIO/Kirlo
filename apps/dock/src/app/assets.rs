@@ -114,7 +114,18 @@ impl App {
                 continue;
             }
             if let Some(hwnd) = window_of(id) {
-                let title = shorten(&tracker::title(hwnd), WINDOW_TITLE_CHARS);
+                let raw_title = tracker::title(hwnd);
+                let title = if raw_title.is_empty() {
+                    let app_title = self
+                        .windows
+                        .iter()
+                        .find(|w| w.hwnd == hwnd)
+                        .map(|w| fallback_name(&w.app_id))
+                        .unwrap_or_default();
+                    shorten(&app_title, WINDOW_TITLE_CHARS)
+                } else {
+                    shorten(&raw_title, WINDOW_TITLE_CHARS)
+                };
                 let label = self.gfx.label_brush(&title, scale, light, edge).ok();
                 self.assets.insert(
                     id.clone(),

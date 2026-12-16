@@ -30,6 +30,7 @@ use crate::{
     appearance::Look,
     cursor::{HoverCursor, handle_set_cursor, set_zones},
     gfx::{Gfx, Ink},
+    popup_anchor::PopupAnchor,
     scene::Theme,
     start_menu::{
         ACTION_CLOSE, ACTION_PRESS_FLAG, DecodedEvent, add_rounded_box, add_sprite, contains,
@@ -73,7 +74,7 @@ pub struct HiddenIconsLayout {
 
 impl HiddenIconsLayout {
     #[must_use]
-    pub fn compute(screen: RECT, anchor_x: i32, bar_bottom: i32, scale: f32, count: usize) -> Self {
+    pub fn compute(anchor: PopupAnchor, scale: f32, count: usize) -> Self {
         let px = |v: f32| (v * scale).round();
         let pad = px(14.0);
         let header_h = px(32.0);
@@ -101,19 +102,7 @@ impl HiddenIconsLayout {
         let height_f = pad + header_h + px(6.0) + body_h + px(10.0) + footer_h + pad;
         let width = width_f.round() as i32;
         let height = height_f.round() as i32;
-        let margin = px(SCREEN_MARGIN) as i32;
-        let left = (anchor_x - width / 2).clamp(
-            screen.left + margin,
-            (screen.right - margin - width).max(screen.left + margin),
-        );
-        let top = (bar_bottom + px(BAR_GAP) as i32)
-            .min((screen.bottom - margin - height).max(screen.top));
-        let bounds = RECT {
-            left,
-            top,
-            right: left + width,
-            bottom: top + height,
-        };
+        let bounds = anchor.place(width, height, px(BAR_GAP) as i32, px(SCREEN_MARGIN) as i32);
 
         let mut hits = Vec::new();
         let btn_side = px(26.0);
@@ -198,21 +187,15 @@ pub struct HiddenIconsWidget {
 }
 
 impl HiddenIconsWidget {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Popup construction maps anchor geometry, look theme, and enumerated hidden icons"
-    )]
     pub fn open(
         gfx: &Gfx,
-        screen: RECT,
-        anchor_x: i32,
-        bar_bottom: i32,
+        anchor: PopupAnchor,
         system_anchor: (i32, i32),
         scale: f32,
         look: Look,
         icons: Vec<HiddenIcon>,
     ) -> Result<Self> {
-        let layout = HiddenIconsLayout::compute(screen, anchor_x, bar_bottom, scale, icons.len());
+        let layout = HiddenIconsLayout::compute(anchor, scale, icons.len());
         let hwnd = create_window(layout.bounds)?;
         let enable = BOOL::from(true);
         // SAFETY: Host backdrop attribute for frosted glass on our owned HWND.

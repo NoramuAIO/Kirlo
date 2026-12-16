@@ -125,6 +125,9 @@ pub struct Strings {
     pub cc_acc_mono_audio: &'static str,
     pub cc_acc_high_contrast: &'static str,
     pub cc_acc_more: &'static str,
+    pub cc_volume_mixer: &'static str,
+    pub cc_system_sounds: &'static str,
+    pub cc_no_apps_audio: &'static str,
     pub acc_title: &'static str,
     pub acc_none: &'static str,
     pub acc_low_battery: &'static str,
@@ -146,6 +149,17 @@ pub struct Strings {
     pub dock_clock_hide: &'static str,
     pub dock_clock_show: &'static str,
     pub dock_clock_settings: &'static str,
+    pub dock_pos_menu_bar: &'static str,
+    pub dock_pos_hide: &'static str,
+    pub dock_status_control_center: &'static str,
+    pub dock_status_sound: &'static str,
+    pub dock_status_network: &'static str,
+    pub dock_status_bluetooth: &'static str,
+    pub dock_status_battery: &'static str,
+    pub dock_status_notifications: &'static str,
+    pub dock_status_search: &'static str,
+    pub dock_status_task_view: &'static str,
+    pub dock_status_widgets: &'static str,
 }
 
 /// 0 = not chosen yet (follow Windows). Nonzero values identify static catalogs.

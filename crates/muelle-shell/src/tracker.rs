@@ -487,6 +487,106 @@ pub fn keep_maximized_below(hwnd: isize, strip: RECT) {
     }
 }
 
+/// Computes one combined `(x, y, width, height)` clamp when BOTH a top Menu Bar
+/// strip and a bottom/side Always-Visible Dock strip apply to a maximized window,
+/// eliminating two-step async `SetWindowPos` races that push windows behind the Dock.
+#[must_use]
+pub fn combined_bar_clamp(
+    whole: RECT,
+    visible: RECT,
+    top_strip: Option<RECT>,
+    dock: Option<(crate::appbar::Edge, RECT)>,
+) -> Option<(i32, i32, i32, i32)> {
+    let drop = top_strip.and_then(|s| drop_below(visible, s)).unwrap_or(0);
+    let mut next_whole = whole;
+    let mut next_visible = visible;
+    if drop > 0 {
+        next_whole.top += drop;
+        next_visible.top += drop;
+    }
+    let docked = dock
+        .and_then(|(edge, strip)| dock_clearance_adjustment(edge, next_whole, next_visible, strip));
+    match (drop > 0, docked) {
+        (true, Some((x, y, w, h))) => Some((x, y, w, h)),
+        (true, None) => Some((
+            whole.left,
+            whole.top + drop,
+            whole.right - whole.left,
+            (whole.bottom - whole.top - drop).max(200),
+        )),
+        (false, Some(tuple)) => Some(tuple),
+        (false, None) => None,
+    }
+}
+
+/// Atomically clamps `hwnd` clear of both the top Menu Bar and Always-Visible Dock.
+pub fn clamp_maximized_to_bars(
+    hwnd: isize,
+    top_strip: Option<RECT>,
+    dock: Option<(crate::appbar::Edge, RECT, RECT)>,
+) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GUI_INMOVESIZE, GUITHREADINFO, GetGUIThreadInfo, SWP_NOSENDCHANGING, SWP_NOZORDER, WS_CHILD,
+    };
+    if hwnd == 0 {
+        return;
+    }
+    let window = HWND(hwnd as *mut _);
+    // SAFETY: Read-only window state queries on a validated HWND.
+    let (zoomed, style) = unsafe {
+        if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() || is_cloaked(window) {
+            return;
+        }
+        let style = GetWindowLongW(window, GWL_STYLE) as u32;
+        if style & WS_CHILD.0 != 0 {
+            return;
+        }
+        let mut gui = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        let thread = GetWindowThreadProcessId(window, None);
+        if GetGUIThreadInfo(thread, &mut gui).is_ok() && gui.flags.contains(GUI_INMOVESIZE) {
+            return;
+        }
+        (IsZoomed(window).as_bool(), style)
+    };
+    let Some(visible) = visible_rect(hwnd) else {
+        return;
+    };
+    let Some((monitor, work)) = monitor_rects_for(window) else {
+        return;
+    };
+    let top_applicable = top_strip.filter(|_| zoomed);
+    let dock_applicable = dock.and_then(|(edge, strip, dock_screen)| {
+        let has_frame = style & (WS_CAPTION.0 | WS_THICKFRAME.0) != 0;
+        if monitor != dock_screen || ((!zoomed || !has_frame) && fills_screen(window, monitor)) {
+            return None;
+        }
+        let overlaps_dock = zoomed || non_zoomed_overlaps_dock(edge, visible, work, monitor, strip);
+        overlaps_dock.then_some((edge, strip))
+    });
+    let Some((whole, _)) = screen_rect(hwnd) else {
+        return;
+    };
+    let Some((x, y, w, h)) = combined_bar_clamp(whole, visible, top_applicable, dock_applicable)
+    else {
+        return;
+    };
+    // SAFETY: Single atomic clamp preventing top-drop and dock-clearance races.
+    unsafe {
+        let _ = SetWindowPos(
+            window,
+            None,
+            x,
+            y,
+            w,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_NOSENDCHANGING,
+        );
+    }
+}
+
 /// Restores a maximized window back up to `work.top` after the transient Menu Bar
 /// hides and releases its top strip reservation.
 pub fn restore_maximized_above(hwnd: isize, strip: RECT) {
@@ -710,31 +810,7 @@ pub fn keep_maximized_clear_of_dock(
     {
         return;
     }
-    let work_h = (work.bottom - work.top).max(1);
-    let tall_enough = visible.bottom - visible.top >= work_h * 3 / 5;
-    let covers_work_edge = !zoomed
-        && tall_enough
-        && match edge {
-            crate::appbar::Edge::Bottom => {
-                visible.right > strip.left
-                    && visible.left < strip.right
-                    && visible.bottom > strip.top
-                    && (visible.bottom >= work.bottom - 16 || visible.bottom >= monitor.bottom - 56)
-            }
-            crate::appbar::Edge::Left => {
-                visible.bottom > strip.top
-                    && visible.top < strip.bottom
-                    && visible.left < strip.right
-                    && (visible.left <= work.left + 16 || visible.left <= monitor.left + 16)
-            }
-            crate::appbar::Edge::Right => {
-                visible.bottom > strip.top
-                    && visible.top < strip.bottom
-                    && visible.right > strip.left
-                    && (visible.right >= work.right - 16 || visible.right >= monitor.right - 16)
-            }
-            crate::appbar::Edge::Top => false,
-        };
+    let covers_work_edge = !zoomed && non_zoomed_overlaps_dock(edge, visible, work, monitor, strip);
     if !zoomed && !covers_work_edge {
         return;
     }
@@ -801,9 +877,7 @@ pub fn restore_maximized_at_dock(edge: crate::appbar::Edge, strip: RECT, dock_sc
         };
         let (x, y, w, h) = match edge {
             crate::appbar::Edge::Bottom
-                if work.bottom >= strip.bottom - 2
-                    && visible.bottom <= strip.top + 8
-                    && visible.bottom < work.bottom =>
+                if visible.bottom <= strip.top + 8 && visible.bottom < work.bottom - 2 =>
             {
                 (
                     whole.left,
@@ -813,9 +887,7 @@ pub fn restore_maximized_at_dock(edge: crate::appbar::Edge, strip: RECT, dock_sc
                 )
             }
             crate::appbar::Edge::Left
-                if work.left <= strip.left + 2
-                    && visible.left >= strip.right - 8
-                    && visible.left > work.left =>
+                if visible.left >= strip.right - 8 && visible.left > work.left + 2 =>
             {
                 let shift = visible.left - work.left;
                 (
@@ -826,9 +898,7 @@ pub fn restore_maximized_at_dock(edge: crate::appbar::Edge, strip: RECT, dock_sc
                 )
             }
             crate::appbar::Edge::Right
-                if work.right >= strip.right - 2
-                    && visible.right <= strip.left + 8
-                    && visible.right < work.right =>
+                if visible.right <= strip.left + 8 && visible.right < work.right - 2 =>
             {
                 (
                     whole.left,
@@ -851,6 +921,40 @@ pub fn restore_maximized_at_dock(edge: crate::appbar::Edge, strip: RECT, dock_sc
                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
             );
         }
+    }
+}
+
+#[must_use]
+const fn non_zoomed_overlaps_dock(
+    edge: crate::appbar::Edge,
+    visible: RECT,
+    work: RECT,
+    monitor: RECT,
+    strip: RECT,
+) -> bool {
+    match edge {
+        crate::appbar::Edge::Bottom => {
+            visible.right > strip.left
+                && visible.left < strip.right
+                && visible.bottom > strip.top
+                && (visible.bottom >= work.bottom - 16 || visible.bottom >= strip.top)
+                && visible.bottom <= monitor.bottom + 16
+        }
+        crate::appbar::Edge::Left => {
+            visible.bottom > strip.top
+                && visible.top < strip.bottom
+                && visible.left < strip.right
+                && (visible.left <= work.left + 16 || visible.left <= strip.right)
+                && visible.left >= monitor.left - 16
+        }
+        crate::appbar::Edge::Right => {
+            visible.bottom > strip.top
+                && visible.top < strip.bottom
+                && visible.right > strip.left
+                && (visible.right >= work.right - 16 || visible.right >= strip.left)
+                && visible.right <= monitor.right + 16
+        }
+        crate::appbar::Edge::Top => false,
     }
 }
 
@@ -1403,8 +1507,14 @@ pub fn is_wallpaper(hwnd: HWND) -> bool {
 pub fn is_desktop(hwnd: HWND) -> bool {
     matches!(
         class_name(hwnd).as_str(),
-        "Progman" | "WorkerW" | "Shell_TrayWnd"
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
     )
+}
+
+#[must_use]
+pub fn is_console_window(hwnd: isize) -> bool {
+    let handle = HWND(hwnd as *mut _);
+    !handle.is_invalid() && class_name(handle) == "ConsoleWindowClass"
 }
 
 fn covers(window: RECT, screen: RECT) -> bool {
@@ -1414,18 +1524,52 @@ fn covers(window: RECT, screen: RECT) -> bool {
         && window.bottom >= screen.bottom
 }
 
+#[must_use]
+const fn should_accept_app_window(
+    has_title: bool,
+    ex_style: u32,
+    style: u32,
+    is_desktop_win: bool,
+    is_iconic: bool,
+    has_nonempty_rect: bool,
+) -> bool {
+    if is_desktop_win || (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
+        return false;
+    }
+    if has_title {
+        return true;
+    }
+    // Console apps (e.g. goodbyedpi.exe) often keep an empty title while visible
+    // as a real captioned ConsoleWindowClass/WS_EX_APPWINDOW taskbar app.
+    (ex_style & WS_EX_APPWINDOW.0) != 0
+        || ((style & WS_CAPTION.0) == WS_CAPTION.0 && (is_iconic || has_nonempty_rect))
+}
+
 fn is_app_window(hwnd: HWND, show_other_workspaces: bool) -> bool {
     // SAFETY: Read-only queries; calls on a destroyed `hwnd` have no effect.
     unsafe {
-        if !IsWindowVisible(hwnd).as_bool() || GetWindowTextLengthW(hwnd) == 0 {
+        if !IsWindowVisible(hwnd).as_bool() {
             return false;
         }
-        let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let has_title = GetWindowTextLengthW(hwnd) > 0;
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let mut rect = RECT::default();
+        let has_rect = GetWindowRect(hwnd, &mut rect).is_ok()
+            && rect.right > rect.left
+            && rect.bottom > rect.top;
+        if !should_accept_app_window(
+            has_title,
+            ex_style,
+            style,
+            is_desktop(hwnd),
+            IsIconic(hwnd).as_bool(),
+            has_rect,
+        ) {
+            return false;
+        }
         let has =
-            |flag: windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE| style & flag.0 != 0;
-        if has(WS_EX_TOOLWINDOW) {
-            return false;
-        }
+            |flag: windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE| ex_style & flag.0 != 0;
         let owned = GetWindow(hwnd, GW_OWNER).is_ok_and(|owner| !owner.is_invalid());
         if (owned || has(WS_EX_NOACTIVATE)) && !has(WS_EX_APPWINDOW) {
             return false;
@@ -2107,5 +2251,95 @@ mod tests {
             let adj = dock_clearance_adjustment(crate::appbar::Edge::Right, whole, visible, strip);
             assert_eq!(adj, Some((-8, 20, 1844, 1068)));
         }
+    }
+
+    #[test]
+    fn empty_title_appwindow_and_captioned_console_are_tracked_while_frameless_helpers_stay_hidden()
+    {
+        assert!(should_accept_app_window(
+            false,
+            WS_EX_APPWINDOW.0,
+            WS_CAPTION.0,
+            false,
+            false,
+            true,
+        ));
+        assert!(should_accept_app_window(
+            false,
+            0,
+            WS_CAPTION.0,
+            false,
+            false,
+            true,
+        ));
+        assert!(!should_accept_app_window(false, 0, 0, false, false, true,));
+        assert!(!should_accept_app_window(
+            false,
+            WS_EX_APPWINDOW.0 | WS_EX_TOOLWINDOW.0,
+            WS_CAPTION.0,
+            false,
+            false,
+            true,
+        ));
+        assert!(!should_accept_app_window(
+            true,
+            WS_EX_APPWINDOW.0,
+            WS_CAPTION.0,
+            true,
+            false,
+            true,
+        ));
+    }
+
+    #[test]
+    fn combined_bar_clamp_and_quadrant_overlap_work_atomically() {
+        let screen = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let top_strip = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 28,
+        };
+        let dock_strip = RECT {
+            left: 0,
+            top: 998,
+            right: 1920,
+            bottom: 1080,
+        };
+        let whole = RECT {
+            left: -8,
+            top: -8,
+            right: 1928,
+            bottom: 1088,
+        };
+        let visible = screen;
+        assert_eq!(
+            combined_bar_clamp(
+                whole,
+                visible,
+                Some(top_strip),
+                Some((crate::appbar::Edge::Bottom, dock_strip))
+            ),
+            Some((-8, 20, 1936, 986))
+        );
+        // 50%-height bottom-right quadrant snapped window crossing into Bottom dock.
+        let quad = RECT {
+            left: 960,
+            top: 540,
+            right: 1920,
+            bottom: 1080,
+        };
+        assert!(non_zoomed_overlaps_dock(
+            crate::appbar::Edge::Bottom,
+            quad,
+            screen,
+            screen,
+            dock_strip
+        ));
     }
 }

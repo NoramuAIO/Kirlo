@@ -1,5 +1,22 @@
 //! Pure Gregorian calendar grid math and Focus countdown timer state.
 
+/// Active zoom level displayed by the Notification Center calendar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CalendarViewMode {
+    #[default]
+    Days,
+    Months,
+    Years,
+}
+
+/// One cell inside the 4×4 decade selector grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct YearCell {
+    pub year: i32,
+    pub in_decade: bool,
+    pub is_current: bool,
+}
+
 /// First column of the weekly calendar grid.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WeekStart {
@@ -232,6 +249,28 @@ pub fn month_grid(
                 let day = (offset - usize::from(cur_days)) as u8 + 1;
                 make_cell(next_year, next_month, day, false)
             }
+        }
+    })
+}
+
+/// Rounds `year` down to the start of its Gregorian decade (`2020`, `2030`, ...).
+#[must_use]
+pub const fn decade_start(year: i32) -> i32 {
+    year.div_euclid(10) * 10
+}
+
+/// Builds the Windows 11-style 16-cell (4 × 4) decade grid covering
+/// `decade_start - 1 ..= decade_start + 14`.
+#[must_use]
+pub fn decade_grid(decade_base: i32, current_year: Option<i32>) -> [YearCell; 16] {
+    let start = decade_start(decade_base);
+    std::array::from_fn(|index| {
+        let offset = index as i32 - 1;
+        let year = start + offset;
+        YearCell {
+            year,
+            in_decade: (0..10).contains(&offset),
+            is_current: current_year == Some(year),
         }
     })
 }

@@ -323,6 +323,7 @@ pub fn run() -> Result<()> {
             accessory_widget: None,
             alt_tab: None,
             task_view: None,
+            popup_outside_watch: None,
             winkey_hook: None,
             edge_watch: None,
             dock_display,
@@ -342,6 +343,7 @@ pub fn run() -> Result<()> {
             companion: super::companion::State::default(),
             weather: super::weather::State::default(),
             dock_clock: super::clock_widget::State::default(),
+            dock_status: super::dock_status::State::default(),
             // Initial registration notifications establish the baseline after
             // the queue starts, without playing a startup charging/saver act.
             power_seen: None,
@@ -356,6 +358,17 @@ pub fn run() -> Result<()> {
         let _ = CONFIG_CHANGED.set(RegisterWindowMessageW(
             muelle_shell::dock_link::CONFIG_CHANGED,
         ));
+        let uipi_extra = [
+            windows::Win32::UI::WindowsAndMessaging::WM_CLOSE,
+            CONFIG_CHANGED.get().copied().unwrap_or_default(),
+            TASKBAR_CREATED.get().copied().unwrap_or_default(),
+        ];
+        muelle_shell::elevation::allow_uipi_messages(visual, &uipi_extra);
+        muelle_shell::elevation::allow_uipi_messages(input, &uipi_extra);
+        if muelle_shell::elevation::is_current_process_elevated() {
+            // SAFETY: Already inside unsafe block; enables WM_DROPFILES fallback on `input`.
+            windows::Win32::UI::Shell::DragAcceptFiles(input, true);
+        }
         MAIN_WINDOW.store(visual.0 as isize, Ordering::Relaxed);
         crate::notification_center::set_main_window(visual);
         crate::start_menu::set_main_window(visual);
@@ -478,6 +491,7 @@ pub fn run() -> Result<()> {
             app.config.alt_tab_custom && app.detailed.alt_tab.custom_enabled,
         );
         muelle_shell::winkey::configure_win_tab(super::WIN_TAB_KEY, app.win_tab_active());
+        muelle_shell::winkey::configure_shortcuts(super::WIN_SHORTCUT_KEY, app.win_shortcut_mask());
         app.winkey_hook = muelle_shell::winkey::WinkeyHook::install(
             visual,
             crate::start_menu::TOGGLE_KEY,
@@ -646,11 +660,6 @@ impl App {
             let until = bounce.until.unwrap_or(LAUNCH_BOUNCE_LIMIT);
             elapsed < until
         });
-        if self.focus_switch.as_ref().is_some_and(|(_, started)| {
-            now.saturating_duration_since(*started) >= super::FOCUS_SWITCH_DURATION
-        }) {
-            self.focus_switch = None;
-        }
         if let Some(bar) = &mut self.menubar {
             bar.step_animation()?;
         }
@@ -723,9 +732,11 @@ impl App {
             return Ok(());
         }
         self.taskbar_attempts = 0;
-        if rebuild {
+        if rebuild || self.appbar.is_none() {
             self.appbar = None;
             self.appbar = AppBar::register(self.visual, APPBAR_CALLBACK);
+        }
+        if rebuild {
             self.menubar = None;
             self.apply_menu_bar_setting();
         }

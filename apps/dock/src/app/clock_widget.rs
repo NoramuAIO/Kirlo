@@ -299,7 +299,7 @@ impl App {
             return Ok(None);
         }
         if event == 2 {
-            return self.open_notification_center_from_dock();
+            return self.open_notification_center_from_dock(Some(card.key.placement.bounds));
         }
 
         let r = card.key.placement.bounds;

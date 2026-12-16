@@ -13,13 +13,17 @@ use std::{
 
 use anyhow::Result;
 use chrono::{DateTime, Datelike, Local};
-use muelle_core::calendar::{FocusState, FocusTimer, WeekStart, month_grid, shift_month};
+use muelle_core::calendar::{
+    CalendarViewMode, FocusState, FocusTimer, WeekStart, decade_grid, decade_start, month_grid,
+    shift_month,
+};
 use muelle_shell::{
     apps,
     notifications::{self, NotificationItem, NotificationState},
-    system::accent_color,
+    system::{accent_color, animations_enabled},
 };
 use windows::{
+    Foundation::TimeSpan,
     UI::{
         Color,
         Composition::{
@@ -28,7 +32,10 @@ use windows::{
     },
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-        Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute},
+        Graphics::{
+            Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute},
+            Gdi::ScreenToClient,
+        },
         System::{LibraryLoader::GetModuleHandleW, WinRT::Composition::ICompositorDesktopInterop},
         UI::{
             Input::KeyboardAndMouse::{
@@ -46,7 +53,7 @@ use windows::{
             },
         },
     },
-    core::{BOOL, Interface, w},
+    core::{BOOL, Interface, h, w},
 };
 use windows_numerics::{Vector2, Vector3};
 
@@ -54,12 +61,14 @@ use crate::{
     appearance::Look,
     cursor::{HoverCursor, clip_to, handle_set_cursor, set_zones},
     gfx::{Gfx, Ink},
+    popup_anchor::PopupAnchor,
     scene::Theme,
     strings,
 };
 
 pub(crate) const POPUP_EVENT: u32 = WM_APP + 120;
 pub(crate) const NOTIFS_READY: u32 = WM_APP + 121;
+pub(crate) const POPUP_WHEEL: u32 = WM_APP + 122;
 // Must not collide with `app::weather::TIMER` (21) or `app::clock_widget::TIMER` (27) on `App::input`.
 pub(crate) const FOCUS_TIMER: usize = 28;
 
@@ -166,7 +175,9 @@ pub enum CenterAction {
     DismissItem(i64),
     InvokeAction(i64, usize),
     DismissEmpty,
-    JumpToday,
+    ZoomOutCalendar,
+    SelectMonth(u8),
+    SelectYear(i32),
     PrevMonth,
     NextMonth,
     FocusMinus,
@@ -200,8 +211,7 @@ pub struct CenterLayout {
 impl CenterLayout {
     #[must_use]
     pub fn compute(
-        screen: RECT,
-        bar_bounds: RECT,
+        anchor: PopupAnchor,
         scale: f32,
         cfg: &CenterConfig,
         item_count: usize,
@@ -209,27 +219,46 @@ impl CenterLayout {
         timer_running_or_paused: bool,
     ) -> Self {
         let counts = vec![0usize; item_count];
-        Self::compute_for_actions(
-            screen,
-            bar_bounds,
-            scale,
-            cfg,
-            &counts,
-            dnd,
-            timer_running_or_paused,
-        )
+        Self::compute_for_actions(anchor, scale, cfg, &counts, dnd, timer_running_or_paused)
     }
 
     #[must_use]
     pub fn compute_for_actions(
-        screen: RECT,
-        bar_bounds: RECT,
+        anchor: PopupAnchor,
         scale: f32,
         cfg: &CenterConfig,
         action_counts: &[usize],
         dnd: bool,
         timer_running_or_paused: bool,
     ) -> Self {
+        Self::compute_for_mode(
+            anchor,
+            scale,
+            cfg,
+            action_counts,
+            dnd,
+            timer_running_or_paused,
+            CalendarViewMode::Days,
+            Local::now().year(),
+        )
+    }
+
+    #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Pure layout function accepts explicit zoom mode and decade state for deterministic tests"
+    )]
+    pub fn compute_for_mode(
+        anchor: PopupAnchor,
+        scale: f32,
+        cfg: &CenterConfig,
+        action_counts: &[usize],
+        dnd: bool,
+        timer_running_or_paused: bool,
+        view_mode: CalendarViewMode,
+        decade_base: i32,
+    ) -> Self {
+        let screen = anchor.screen;
         let item_count = action_counts.len();
         let px = |v: f32| (v * scale).round();
         let pxi = |v: f32| px(v) as i32;
@@ -238,8 +267,7 @@ impl CenterLayout {
             .round();
         let width = width_px as i32;
         let pad = px(16.0);
-        let max_total_h =
-            ((screen.bottom - bar_bounds.bottom) as f32 - 2.0 * SCREEN_MARGIN * scale).max(220.0);
+        let max_total_h = (anchor.max_height(pxi(BAR_GAP), pxi(SCREEN_MARGIN)) as f32).max(220.0);
 
         let mut hits = Vec::new();
         let mut notif_items = Vec::new();
@@ -390,7 +418,7 @@ impl CenterLayout {
                         width_px - 2.0 * pad,
                         today_h - px(8.0),
                     ),
-                    action: CenterAction::JumpToday,
+                    action: CenterAction::ZoomOutCalendar,
                     scrollable: false,
                 });
                 local_y += today_h;
@@ -401,6 +429,16 @@ impl CenterLayout {
                 let next_x = width_px - pad - nav_side;
                 let prev_x = next_x - px(6.0) - nav_side;
                 hits.push(HitZone {
+                    rect: rect_f(
+                        pad,
+                        local_y + px(4.0),
+                        (prev_x - pad - px(6.0)).max(px(60.0)),
+                        nav_h - px(8.0),
+                    ),
+                    action: CenterAction::ZoomOutCalendar,
+                    scrollable: false,
+                });
+                hits.push(HitZone {
                     rect: rect_f(prev_x, nav_y, nav_side, nav_side),
                     action: CenterAction::PrevMonth,
                     scrollable: false,
@@ -410,7 +448,61 @@ impl CenterLayout {
                     action: CenterAction::NextMonth,
                     scrollable: false,
                 });
-                local_y += nav_h + px(26.0 + 6.0 * 32.0 + 12.0);
+                local_y += nav_h;
+                let body_h = px(26.0 + 6.0 * 32.0);
+                let grid_w = width_px - 2.0 * pad;
+                let d_start = decade_start(decade_base);
+                match view_mode {
+                    CalendarViewMode::Days => {}
+                    CalendarViewMode::Months => {
+                        let cols = 4usize;
+                        let rows = 3usize;
+                        let gap_x = px(8.0);
+                        let gap_y = px(10.0);
+                        let cw_cell = (grid_w - gap_x * (cols - 1) as f32) / cols as f32;
+                        let ch_cell = (body_h - px(16.0) - gap_y * (rows - 1) as f32) / rows as f32;
+                        let start_y = local_y + px(8.0);
+                        for idx in 0..12usize {
+                            let col = (idx % cols) as f32;
+                            let row = (idx / cols) as f32;
+                            hits.push(HitZone {
+                                rect: rect_f(
+                                    pad + col * (cw_cell + gap_x),
+                                    start_y + row * (ch_cell + gap_y),
+                                    cw_cell,
+                                    ch_cell,
+                                ),
+                                action: CenterAction::SelectMonth(idx as u8 + 1),
+                                scrollable: false,
+                            });
+                        }
+                    }
+                    CalendarViewMode::Years => {
+                        let cols = 4usize;
+                        let rows = 4usize;
+                        let gap_x = px(8.0);
+                        let gap_y = px(8.0);
+                        let cw_cell = (grid_w - gap_x * (cols - 1) as f32) / cols as f32;
+                        let ch_cell = (body_h - px(12.0) - gap_y * (rows - 1) as f32) / rows as f32;
+                        let start_y = local_y + px(6.0);
+                        for idx in 0..16usize {
+                            let col = (idx % cols) as f32;
+                            let row = (idx / cols) as f32;
+                            let year = d_start + idx as i32 - 1;
+                            hits.push(HitZone {
+                                rect: rect_f(
+                                    pad + col * (cw_cell + gap_x),
+                                    start_y + row * (ch_cell + gap_y),
+                                    cw_cell,
+                                    ch_cell,
+                                ),
+                                action: CenterAction::SelectYear(year),
+                                scrollable: false,
+                            });
+                        }
+                    }
+                }
+                local_y += body_h + px(12.0);
             }
             if cfg.show_focus {
                 let bar_rect = rect_f(0.0, local_y, width_px, focus_section_h);
@@ -461,17 +553,9 @@ impl CenterLayout {
         };
 
         let height = cursor_y.ceil() as i32;
-        let right = (screen.right - pxi(SCREEN_MARGIN)).max(screen.left + width);
-        let left = (right - width).max(screen.left);
-        let top = (bar_bounds.bottom + pxi(BAR_GAP))
-            .clamp(screen.top, (screen.bottom - height).max(screen.top));
+        let bounds = anchor.place(width, height, pxi(BAR_GAP), pxi(SCREEN_MARGIN));
         Self {
-            bounds: RECT {
-                left,
-                top,
-                right: left + width,
-                bottom: top + height,
-            },
+            bounds,
             notif_panel,
             calendar_panel,
             list_viewport,
@@ -553,14 +637,15 @@ pub struct NotificationCenter {
     hwnd: HWND,
     target: DesktopWindowTarget,
     previous: HWND,
-    pub screen: RECT,
-    pub bar_bounds: RECT,
+    pub anchor: PopupAnchor,
     pub scale: f32,
     pub look: Look,
     pub cfg: CenterConfig,
     raw_items: Vec<NotificationItem>,
     view_year: i32,
     view_month: u8,
+    view_mode: CalendarViewMode,
+    decade_base: i32,
     scroll_offset: f32,
     scroll_visual: Option<ContainerVisual>,
     pressed: Option<CenterAction>,
@@ -569,14 +654,9 @@ pub struct NotificationCenter {
 }
 
 impl NotificationCenter {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Window opening takes display geometry, config, and live state"
-    )]
     pub fn open(
         gfx: &Gfx,
-        screen: RECT,
-        bar_bounds: RECT,
+        anchor: PopupAnchor,
         scale: f32,
         look: Look,
         cfg: CenterConfig,
@@ -586,8 +666,9 @@ impl NotificationCenter {
         let now = Local::now();
         let view_year = now.year();
         let view_month = now.month() as u8;
+        let decade_base = decade_start(view_year);
         let running = matches!(timer.state(), FocusState::Running | FocusState::Paused);
-        let layout = CenterLayout::compute(screen, bar_bounds, scale, &cfg, 0, state.dnd, running);
+        let layout = CenterLayout::compute(anchor, scale, &cfg, 0, state.dnd, running);
         let hwnd = create_window(layout.bounds)?;
         // SAFETY: `self` owns the window handle and releases target on Drop.
         let target = unsafe {
@@ -606,14 +687,15 @@ impl NotificationCenter {
             hwnd,
             target,
             previous: HWND::default(),
-            screen,
-            bar_bounds,
+            anchor,
             scale,
             look,
             cfg,
             raw_items: Vec::new(),
             view_year,
             view_month,
+            view_mode: CalendarViewMode::Days,
+            decade_base,
             scroll_offset: 0.0,
             scroll_visual: None,
             pressed: None,
@@ -644,6 +726,37 @@ impl NotificationCenter {
             }
         }
         crate::cursor::refresh(self.hwnd);
+        if animations_enabled() {
+            let _ = self.animate_open();
+        }
+    }
+
+    fn animate_open(&self) -> Result<()> {
+        let root = self.target.Root()?;
+        let c = root.Compositor()?;
+        let (dx, dy) = self.anchor.open_slide_offset(14.0 * self.scale);
+        let ease =
+            c.CreateCubicBezierEasingFunction(Vector2::new(0.16, 1.0), Vector2::new(0.3, 1.0))?;
+        let dur = TimeSpan {
+            Duration: 190 * 10_000,
+        };
+        let fade_dur = TimeSpan {
+            Duration: 130 * 10_000,
+        };
+
+        let offset = c.CreateVector3KeyFrameAnimation()?;
+        offset.SetDuration(dur)?;
+        offset.InsertKeyFrame(0.0, Vector3::new(dx, dy, 0.0))?;
+        offset.InsertKeyFrameWithEasingFunction(1.0, Vector3::new(0.0, 0.0, 0.0), &ease)?;
+
+        let fade = c.CreateScalarKeyFrameAnimation()?;
+        fade.SetDuration(fade_dur)?;
+        fade.InsertKeyFrame(0.0, 0.0)?;
+        fade.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease)?;
+
+        root.StartAnimation(h!("Offset"), &offset)?;
+        root.StartAnimation(h!("Opacity"), &fade)?;
+        Ok(())
     }
 
     pub fn refresh_backdrops(&self, gfx: &Gfx) -> Result<()> {
@@ -694,14 +807,15 @@ impl NotificationCenter {
         let visible = self.visible_items(state);
         let running = matches!(timer.state(), FocusState::Running | FocusState::Paused);
         let action_counts: Vec<usize> = visible.iter().map(|i| i.actions.len().min(3)).collect();
-        let next_layout = CenterLayout::compute_for_actions(
-            self.screen,
-            self.bar_bounds,
+        let next_layout = CenterLayout::compute_for_mode(
+            self.anchor,
             self.scale,
             &self.cfg,
             &action_counts,
             state.dnd,
             running,
+            self.view_mode,
+            self.decade_base,
         );
         self.scroll_offset = self.scroll_offset.clamp(0.0, next_layout.scroll_max);
         if self.layout.bounds != next_layout.bounds {
@@ -774,10 +888,96 @@ impl NotificationCenter {
         state: &NotificationState,
         timer: &FocusTimer,
     ) -> Result<()> {
-        let (y, m) = shift_month(self.view_year, self.view_month, delta);
-        self.view_year = y;
-        self.view_month = m;
+        match self.view_mode {
+            CalendarViewMode::Days => {
+                let (y, m) = shift_month(self.view_year, self.view_month, delta);
+                self.view_year = y;
+                self.view_month = m;
+                self.decade_base = decade_start(y);
+            }
+            CalendarViewMode::Months => {
+                self.view_year += delta;
+                self.decade_base = decade_start(self.view_year);
+            }
+            CalendarViewMode::Years => {
+                self.decade_base = decade_start(self.decade_base + delta * 10);
+            }
+        }
         self.rebuild(gfx, state, timer)
+    }
+
+    pub fn zoom_out_calendar(
+        &mut self,
+        gfx: &Gfx,
+        state: &NotificationState,
+        timer: &FocusTimer,
+    ) -> Result<()> {
+        match self.view_mode {
+            CalendarViewMode::Days => {
+                self.view_mode = CalendarViewMode::Months;
+                self.rebuild(gfx, state, timer)
+            }
+            CalendarViewMode::Months => {
+                self.decade_base = decade_start(self.view_year);
+                self.view_mode = CalendarViewMode::Years;
+                self.rebuild(gfx, state, timer)
+            }
+            CalendarViewMode::Years => self.jump_today(gfx, state, timer),
+        }
+    }
+
+    pub fn select_month(
+        &mut self,
+        gfx: &Gfx,
+        month: u8,
+        state: &NotificationState,
+        timer: &FocusTimer,
+    ) -> Result<()> {
+        self.view_month = month.clamp(1, 12);
+        self.view_mode = CalendarViewMode::Days;
+        self.rebuild(gfx, state, timer)
+    }
+
+    pub fn select_year(
+        &mut self,
+        gfx: &Gfx,
+        year: i32,
+        state: &NotificationState,
+        timer: &FocusTimer,
+    ) -> Result<()> {
+        self.view_year = year;
+        self.decade_base = decade_start(year);
+        self.view_mode = CalendarViewMode::Months;
+        self.rebuild(gfx, state, timer)
+    }
+
+    pub fn handle_wheel(
+        &mut self,
+        gfx: &Gfx,
+        state: &NotificationState,
+        timer: &FocusTimer,
+        delta: i16,
+        client_pt: POINT,
+    ) -> Result<()> {
+        if delta == 0 {
+            return Ok(());
+        }
+        if self
+            .layout
+            .calendar_panel
+            .is_some_and(|panel| contains(panel, client_pt))
+        {
+            let dir = if delta > 0 { -1 } else { 1 };
+            return self.shift_month(gfx, dir, state, timer);
+        }
+        if self
+            .layout
+            .notif_panel
+            .is_some_and(|panel| contains(panel, client_pt))
+        {
+            return self.scroll(delta);
+        }
+        Ok(())
     }
 
     pub fn jump_today(
@@ -789,6 +989,8 @@ impl NotificationCenter {
         let now = Local::now();
         self.view_year = now.year();
         self.view_month = now.month() as u8;
+        self.decade_base = decade_start(self.view_year);
+        self.view_mode = CalendarViewMode::Days;
         self.rebuild(gfx, state, timer)
     }
 
@@ -1286,11 +1488,16 @@ impl NotificationCenter {
                 add_hairline(c, &cal_layers, pad, local_y, cw - 2.0 * pad, theme.light)?;
 
                 let nav_h = px(38.0);
-                let month_title = format!(
-                    "{} {}",
-                    t.months[(self.view_month as usize).saturating_sub(1) % 12],
-                    self.view_year
-                );
+                let d_start = decade_start(self.decade_base);
+                let month_title = match self.view_mode {
+                    CalendarViewMode::Days => format!(
+                        "{} {}",
+                        t.months[(self.view_month as usize).saturating_sub(1) % 12],
+                        self.view_year
+                    ),
+                    CalendarViewMode::Months => format!("{}", self.view_year),
+                    CalendarViewMode::Years => format!("{d_start}–{}", d_start + 9),
+                };
                 let month_b = gfx.text_brush_fitted(
                     &month_title,
                     self.scale,
@@ -1336,87 +1543,224 @@ impl NotificationCenter {
                 }
                 local_y += nav_h;
 
-                // Weekday column headers
                 let grid_w = cw - 2.0 * pad;
-                let cell_w = grid_w / 7.0;
-                let wd_order: [usize; 7] = match self.cfg.week_start {
-                    WeekStart::Monday => [1, 2, 3, 4, 5, 6, 0],
-                    WeekStart::Sunday => [0, 1, 2, 3, 4, 5, 6],
-                };
-                for (col, &idx) in wd_order.iter().enumerate() {
-                    let wd_b =
-                        gfx.text_brush_sized(t.weekdays_short[idx], self.scale, 11.0, true, ink)?;
-                    let x = pad + col as f32 * cell_w + (cell_w - wd_b.width) / 2.0;
-                    add_sprite(
-                        c,
-                        &cal_layers,
-                        &wd_b.brush,
-                        (x, local_y + px(3.0)),
-                        (wd_b.width, wd_b.height),
-                        0.62,
-                    )?;
-                }
-                local_y += px(26.0);
-
-                // 6x7 day grid
                 let row_h = px(32.0);
-                let cells = month_grid(
-                    self.view_year,
-                    self.view_month,
-                    self.cfg.week_start,
-                    Some((ty, tm, td)),
-                );
-                for (i, cell) in cells.iter().enumerate() {
-                    let col = (i % 7) as f32;
-                    let row = (i / 7) as f32;
-                    let cx = pad + col * cell_w;
-                    let cy = local_y + row * row_h;
-                    if cell.is_today {
-                        let circle_side = px(28.0);
-                        let circ = rect_f(
-                            cx + (cell_w - circle_side) / 2.0,
-                            cy + (row_h - circle_side) / 2.0,
-                            circle_side,
-                            circle_side,
+                let body_h = px(26.0) + 6.0 * row_h;
+                match self.view_mode {
+                    CalendarViewMode::Days => {
+                        let cell_w = grid_w / 7.0;
+                        let wd_order: [usize; 7] = match self.cfg.week_start {
+                            WeekStart::Monday => [1, 2, 3, 4, 5, 6, 0],
+                            WeekStart::Sunday => [0, 1, 2, 3, 4, 5, 6],
+                        };
+                        for (col, &idx) in wd_order.iter().enumerate() {
+                            let wd_b = gfx.text_brush_sized(
+                                t.weekdays_short[idx],
+                                self.scale,
+                                11.0,
+                                true,
+                                ink,
+                            )?;
+                            let x = pad + col as f32 * cell_w + (cell_w - wd_b.width) / 2.0;
+                            add_sprite(
+                                c,
+                                &cal_layers,
+                                &wd_b.brush,
+                                (x, local_y + px(3.0)),
+                                (wd_b.width, wd_b.height),
+                                0.62,
+                            )?;
+                        }
+                        let days_top = local_y + px(26.0);
+                        let cells = month_grid(
+                            self.view_year,
+                            self.view_month,
+                            self.cfg.week_start,
+                            Some((ty, tm, td)),
                         );
-                        add_rounded_box(
-                            c,
-                            &cal_layers,
-                            circ,
-                            circle_side / 2.0,
-                            accent_color_rgba,
-                        )?;
+                        for (i, cell) in cells.iter().enumerate() {
+                            let col = (i % 7) as f32;
+                            let row = (i / 7) as f32;
+                            let cx = pad + col * cell_w;
+                            let cy = days_top + row * row_h;
+                            if cell.is_today {
+                                let circle_side = px(28.0);
+                                let circ = rect_f(
+                                    cx + (cell_w - circle_side) / 2.0,
+                                    cy + (row_h - circle_side) / 2.0,
+                                    circle_side,
+                                    circle_side,
+                                );
+                                add_rounded_box(
+                                    c,
+                                    &cal_layers,
+                                    circ,
+                                    circle_side / 2.0,
+                                    accent_color_rgba,
+                                )?;
+                            }
+                            let day_ink = if cell.is_today && is_dark_rgb(accent) {
+                                Ink::Light
+                            } else if cell.is_today {
+                                Ink::Dark
+                            } else {
+                                ink
+                            };
+                            let day_text = cell.day.to_string();
+                            let db = gfx.text_brush_sized(
+                                &day_text,
+                                self.scale,
+                                12.0,
+                                cell.is_today,
+                                day_ink,
+                            )?;
+                            let opacity = if cell.is_today {
+                                1.0
+                            } else if cell.in_month {
+                                0.92
+                            } else {
+                                0.32
+                            };
+                            add_sprite(
+                                c,
+                                &cal_layers,
+                                &db.brush,
+                                (
+                                    cx + (cell_w - db.width) / 2.0,
+                                    cy + (row_h - db.height) / 2.0,
+                                ),
+                                (db.width, db.height),
+                                opacity,
+                            )?;
+                        }
                     }
-                    let day_ink = if cell.is_today && is_dark_rgb(accent) {
-                        Ink::Light
-                    } else if cell.is_today {
-                        Ink::Dark
-                    } else {
-                        ink
-                    };
-                    let day_text = cell.day.to_string();
-                    let db =
-                        gfx.text_brush_sized(&day_text, self.scale, 12.0, cell.is_today, day_ink)?;
-                    let opacity = if cell.is_today {
-                        1.0
-                    } else if cell.in_month {
-                        0.92
-                    } else {
-                        0.32
-                    };
-                    add_sprite(
-                        c,
-                        &cal_layers,
-                        &db.brush,
-                        (
-                            cx + (cell_w - db.width) / 2.0,
-                            cy + (row_h - db.height) / 2.0,
-                        ),
-                        (db.width, db.height),
-                        opacity,
-                    )?;
+                    CalendarViewMode::Months => {
+                        let cols = 4usize;
+                        let rows = 3usize;
+                        let gap_x = px(8.0);
+                        let gap_y = px(10.0);
+                        let cw_cell = (grid_w - gap_x * (cols - 1) as f32) / cols as f32;
+                        let ch_cell = (body_h - px(16.0) - gap_y * (rows - 1) as f32) / rows as f32;
+                        let start_y = local_y + px(8.0);
+                        for (idx, month_label) in t.months.iter().enumerate() {
+                            let month_num = idx as u8 + 1;
+                            let is_current = self.view_year == ty && month_num == tm;
+                            let is_selected = month_num == self.view_month;
+                            let col = (idx % cols) as f32;
+                            let row = (idx / cols) as f32;
+                            let cell_rect = rect_f(
+                                pad + col * (cw_cell + gap_x),
+                                start_y + row * (ch_cell + gap_y),
+                                cw_cell,
+                                ch_cell,
+                            );
+                            if is_current {
+                                add_rounded_box(
+                                    c,
+                                    &cal_layers,
+                                    cell_rect,
+                                    px(10.0),
+                                    accent_color_rgba,
+                                )?;
+                            } else if is_selected {
+                                add_rounded_box(c, &cal_layers, cell_rect, px(10.0), subtle_fill)?;
+                            }
+                            let cell_ink = if is_current && is_dark_rgb(accent) {
+                                Ink::Light
+                            } else if is_current {
+                                Ink::Dark
+                            } else {
+                                ink
+                            };
+                            let short_name: String = month_label.chars().take(3).collect();
+                            let mb = gfx.text_brush_fitted(
+                                &short_name,
+                                self.scale,
+                                12.5,
+                                is_current || is_selected,
+                                cell_ink,
+                                cw_cell - px(8.0),
+                            )?;
+                            add_sprite(
+                                c,
+                                &cal_layers,
+                                &mb.brush,
+                                (
+                                    cell_rect.left as f32 + (cw_cell - mb.width) / 2.0,
+                                    cell_rect.top as f32 + (ch_cell - mb.height) / 2.0,
+                                ),
+                                (mb.width, mb.height),
+                                if is_current || is_selected { 1.0 } else { 0.88 },
+                            )?;
+                        }
+                    }
+                    CalendarViewMode::Years => {
+                        let cols = 4usize;
+                        let rows = 4usize;
+                        let gap_x = px(8.0);
+                        let gap_y = px(8.0);
+                        let cw_cell = (grid_w - gap_x * (cols - 1) as f32) / cols as f32;
+                        let ch_cell = (body_h - px(12.0) - gap_y * (rows - 1) as f32) / rows as f32;
+                        let start_y = local_y + px(6.0);
+                        let years = decade_grid(self.decade_base, Some(ty));
+                        for (idx, cell) in years.iter().enumerate() {
+                            let is_selected = cell.year == self.view_year;
+                            let col = (idx % cols) as f32;
+                            let row = (idx / cols) as f32;
+                            let cell_rect = rect_f(
+                                pad + col * (cw_cell + gap_x),
+                                start_y + row * (ch_cell + gap_y),
+                                cw_cell,
+                                ch_cell,
+                            );
+                            if cell.is_current {
+                                add_rounded_box(
+                                    c,
+                                    &cal_layers,
+                                    cell_rect,
+                                    px(10.0),
+                                    accent_color_rgba,
+                                )?;
+                            } else if is_selected {
+                                add_rounded_box(c, &cal_layers, cell_rect, px(10.0), subtle_fill)?;
+                            }
+                            let cell_ink = if cell.is_current && is_dark_rgb(accent) {
+                                Ink::Light
+                            } else if cell.is_current {
+                                Ink::Dark
+                            } else {
+                                ink
+                            };
+                            let yr_label = cell.year.to_string();
+                            let yb = gfx.text_brush_sized(
+                                &yr_label,
+                                self.scale,
+                                12.5,
+                                cell.is_current || is_selected,
+                                cell_ink,
+                            )?;
+                            let opacity = if cell.is_current || is_selected {
+                                1.0
+                            } else if cell.in_decade {
+                                0.92
+                            } else {
+                                0.36
+                            };
+                            add_sprite(
+                                c,
+                                &cal_layers,
+                                &yb.brush,
+                                (
+                                    cell_rect.left as f32 + (cw_cell - yb.width) / 2.0,
+                                    cell_rect.top as f32 + (ch_cell - yb.height) / 2.0,
+                                ),
+                                (yb.width, yb.height),
+                                opacity,
+                            )?;
+                        }
+                    }
                 }
-                local_y += 6.0 * row_h + px(12.0);
+                local_y += body_h + px(12.0);
             }
 
             if self.cfg.show_focus && self.layout.focus_bar.is_some() {
@@ -1689,9 +2033,24 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             return LRESULT(0);
         }
         WM_MOUSEWHEEL => {
-            let delta = ((w.0 >> 16) as u16 as i16) as isize;
-            let encoded = 0x1_0000_0000_isize + delta;
-            post(hwnd, encoded);
+            let delta = ((w.0 >> 16) as u16) as usize;
+            let mut client_pt = point;
+            // SAFETY: `hwnd` is this live popup window; converts screen wheel point to client coords.
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut client_pt);
+            }
+            let target = MAIN_WINDOW.load(Ordering::Acquire);
+            if target != 0 {
+                // SAFETY: Posts wheel event with delta and client coords to `App::input`.
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(target as *mut _)),
+                        POPUP_WHEEL,
+                        WPARAM(delta),
+                        LPARAM(crate::popup_dismiss::pack_point(client_pt)),
+                    );
+                }
+            }
             return LRESULT(0);
         }
         WM_KEYDOWN if w.0 == usize::from(VK_ESCAPE.0) => {
@@ -1885,6 +2244,10 @@ mod tests {
         }
     }
 
+    fn test_anchor() -> PopupAnchor {
+        PopupAnchor::from_menu_bar(test_screen(), test_bar(), true)
+    }
+
     fn center(r: RECT) -> POINT {
         POINT {
             x: (r.left + r.right) / 2,
@@ -1901,7 +2264,7 @@ mod tests {
             week_start: WeekStart::Monday,
             ..Default::default()
         };
-        let layout = CenterLayout::compute(test_screen(), test_bar(), 1.0, &cfg, 5, false, false);
+        let layout = CenterLayout::compute(test_anchor(), 1.0, &cfg, 5, false, false);
         let Some(notif) = layout.notif_panel else {
             panic!("notifications card present");
         };
@@ -1975,8 +2338,7 @@ mod tests {
             week_start: WeekStart::Sunday,
             ..Default::default()
         };
-        let layout =
-            CenterLayout::compute(test_screen(), test_bar(), 1.25, &cal_only, 0, false, false);
+        let layout = CenterLayout::compute(test_anchor(), 1.25, &cal_only, 0, false, false);
         assert!(layout.notif_panel.is_none());
         assert!(layout.calendar_panel.is_some());
 
@@ -1992,8 +2354,7 @@ mod tests {
         );
 
         let full = CenterLayout::compute(
-            test_screen(),
-            test_bar(),
+            test_anchor(),
             1.0,
             &CenterConfig::default(),
             0,
@@ -2052,8 +2413,7 @@ mod tests {
             ],
         };
         let layout = CenterLayout::compute_for_actions(
-            test_screen(),
-            test_bar(),
+            test_anchor(),
             1.0,
             &cfg,
             &[alarm.actions.len()],
@@ -2078,5 +2438,67 @@ mod tests {
             layout.hit(pt, 0.0, &[alarm]),
             Some(CenterAction::InvokeAction(77, 0))
         );
+    }
+
+    #[test]
+    fn calendar_zoom_views_and_dock_clock_anchor_hit_expected_targets() {
+        let cfg = CenterConfig::default();
+        let months_layout = CenterLayout::compute_for_mode(
+            test_anchor(),
+            1.0,
+            &cfg,
+            &[],
+            false,
+            false,
+            CalendarViewMode::Months,
+            2020,
+        );
+        let Some(dec_zone) = months_layout
+            .hits
+            .iter()
+            .find(|z| z.action == CenterAction::SelectMonth(12))
+        else {
+            panic!("missing December zoom cell");
+        };
+        assert_eq!(
+            months_layout.hit(center(dec_zone.rect), 0.0, &[]),
+            Some(CenterAction::SelectMonth(12))
+        );
+
+        let years_layout = CenterLayout::compute_for_mode(
+            test_anchor(),
+            1.0,
+            &cfg,
+            &[],
+            false,
+            false,
+            CalendarViewMode::Years,
+            2020,
+        );
+        let Some(yr_zone) = years_layout
+            .hits
+            .iter()
+            .find(|z| z.action == CenterAction::SelectYear(2026))
+        else {
+            panic!("missing 2026 zoom cell");
+        };
+        assert_eq!(
+            years_layout.hit(center(yr_zone.rect), 0.0, &[]),
+            Some(CenterAction::SelectYear(2026))
+        );
+
+        let clock_rect = RECT {
+            left: 1680,
+            top: 1004,
+            right: 1860,
+            bottom: 1068,
+        };
+        let dock_anchor = PopupAnchor::from_dock_rect(
+            test_screen(),
+            clock_rect,
+            muelle_core::frame::DockEdge::Bottom,
+        );
+        let dock_layout = CenterLayout::compute(dock_anchor, 1.0, &cfg, 0, false, false);
+        assert!(dock_layout.bounds.bottom < clock_rect.top);
     }
 }

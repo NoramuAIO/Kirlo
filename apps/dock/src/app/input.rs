@@ -168,6 +168,7 @@ impl App {
         };
         self.weather_after_menu(pointer);
         self.dock_clock_after_menu(pointer);
+        self.dock_status_after_menu(pointer);
         if pointer == self.input {
             self.on_mouse_move()
         } else {
@@ -233,6 +234,16 @@ impl App {
             card.track_after_menu(true);
             let _ = self.dock_clock_event(pointer, 1)?;
             return Ok(self.dock_clock_holds_open());
+        }
+        if self
+            .dock_status
+            .cards
+            .iter()
+            .flatten()
+            .any(|c| c.hwnd() == pointer)
+        {
+            let _ = self.dock_status_event(pointer, crate::dock_status::EVENT_ENTER)?;
+            return Ok(self.dock_status_holds_open());
         }
         Ok(false)
     }

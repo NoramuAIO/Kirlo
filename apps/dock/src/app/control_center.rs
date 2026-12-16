@@ -4,16 +4,18 @@ use std::thread;
 
 use anyhow::Result;
 use muelle_shell::{
-    accessories::Device as AccessoryDevice, control_center as shell_cc, system::monitor_at,
+    accessories::Device as AccessoryDevice, audio_mixer, control_center as shell_cc,
+    system::monitor_at,
 };
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 
 use crate::{
     accessory_widget::AccessoryWidget,
     control_center::{
-        ControlAction, ControlCenter, ControlPage, DecodedControlEvent, decode_cc_event,
-        media_control_for, take_snapshot,
+        ControlAction, ControlCenter, ControlPage, DecodedControlEvent, SliderChange,
+        decode_cc_event, media_control_for, take_snapshot,
     },
+    popup_anchor::PopupAnchor,
     start_menu::DecodedEvent,
 };
 
@@ -21,35 +23,48 @@ use super::{App, Outside};
 
 impl App {
     pub(super) fn toggle_control_center(&mut self, screen: RECT, bar_bounds: RECT) -> Result<()> {
-        if self.control_center.take().is_some() {
-            return Ok(());
+        let scale = monitor_at(POINT {
+            x: bar_bounds.left + 8,
+            y: bar_bounds.top + 8,
+        })
+        .map_or(1.0, |m| m.scale);
+        let anchor = PopupAnchor::from_menu_bar(screen, bar_bounds, true);
+        self.toggle_control_center_anchored(ControlPage::Main, anchor, scale)
+    }
+
+    pub(super) fn toggle_control_center_anchored(
+        &mut self,
+        page: ControlPage,
+        anchor: PopupAnchor,
+        scale: f32,
+    ) -> Result<()> {
+        if let Some(cc) = &mut self.control_center {
+            if cc.page() == page {
+                self.control_center = None;
+                return Ok(());
+            }
+            return cc.set_page(&self.gfx, page);
         }
-        if !self.config.menu_bar
-            || !self.config.menu_bar_control_center
+        if !self.config.menu_bar_control_center
             || !self.detailed.control_center.enabled
             || !self.detailed.menubar.replace_quick_settings
         {
             return Ok(());
         }
         self.dismiss_floating_panels(false);
-        let scale = monitor_at(POINT {
-            x: bar_bounds.left + 8,
-            y: bar_bounds.top + 8,
-        })
-        .map_or(1.0, |m| m.scale);
-        let (wifi_on, bluetooth_on, vol_pct, vol_muted, battery_text, media) = self
-            .menubar
-            .as_ref()
-            .map_or((false, false, 0, false, None, None), |bar| {
+        let (wifi_on, bluetooth_on, vol_pct, vol_muted, battery_text, media) =
+            if let Some(bar) = &self.menubar {
                 bar.control_center_state()
-            });
-        let cc = ControlCenter::open(
+            } else {
+                self.control_center_fallback_state()
+            };
+        let cc = ControlCenter::open_on_page(
             &self.gfx,
-            screen,
-            bar_bounds,
+            anchor,
             scale,
             crate::appearance::control_center(),
             self.detailed.control_center.clone(),
+            page,
             media,
             wifi_on,
             bluetooth_on,
@@ -61,16 +76,65 @@ impl App {
         Ok(())
     }
 
+    pub(super) fn toggle_control_center_on_page(&mut self, page: ControlPage) -> Result<()> {
+        if let Some(cc) = &mut self.control_center {
+            if cc.page() == page {
+                self.control_center = None;
+                return Ok(());
+            }
+            return cc.set_page(&self.gfx, page);
+        }
+        if let Some(kind) = match page {
+            ControlPage::SoundOutput => Some(crate::dock_status::StatusItemKind::Sound),
+            ControlPage::Main | ControlPage::Project | ControlPage::Accessibility => {
+                Some(crate::dock_status::StatusItemKind::ControlCenter)
+            }
+        } && let Some(rect) = self.dock_status_screen_rect(kind)
+            && let Some(mon) = monitor_at(POINT {
+                x: (rect.left + rect.right) / 2,
+                y: (rect.top + rect.bottom) / 2,
+            })
+        {
+            let edge = self.stage.as_ref().map_or_else(
+                || match self.config.dock_position {
+                    muelle_config::DockPosition::Left => muelle_core::frame::DockEdge::Left,
+                    muelle_config::DockPosition::Right => muelle_core::frame::DockEdge::Right,
+                    muelle_config::DockPosition::Bottom => muelle_core::frame::DockEdge::Bottom,
+                },
+                |stage| stage.frame.edge,
+            );
+            let anchor = PopupAnchor::from_dock_rect(mon.screen, rect, edge);
+            return self.toggle_control_center_anchored(page, anchor, mon.scale);
+        }
+        let Some(mon) = muelle_shell::system::primary_monitor() else {
+            return Ok(());
+        };
+        let bar_bounds = self.menubar.as_ref().map_or(
+            RECT {
+                left: mon.screen.left,
+                top: mon.screen.top,
+                right: mon.screen.right,
+                bottom: mon.screen.top + 8,
+            },
+            |bar| bar.bounds(),
+        );
+        let anchor = PopupAnchor::from_menu_bar(mon.screen, bar_bounds, true);
+        self.toggle_control_center_anchored(page, anchor, mon.scale)
+    }
+
     pub(super) fn sync_control_center(&mut self) -> Result<()> {
-        if !self.config.menu_bar
-            || !self.config.menu_bar_control_center
+        if !self.config.menu_bar_control_center
             || !self.detailed.control_center.enabled
             || !self.detailed.menubar.replace_quick_settings
         {
             self.control_center = None;
             return Ok(());
         }
-        let state = self.menubar.as_ref().map(|bar| bar.control_center_state());
+        let state = if let Some(bar) = &self.menubar {
+            Some(bar.control_center_state())
+        } else {
+            Some(self.control_center_fallback_state())
+        };
         let look = crate::appearance::control_center();
         let cfg = self.detailed.control_center.clone();
         if let Some(cc) = &mut self.control_center {
@@ -89,14 +153,46 @@ impl App {
         Ok(())
     }
 
+    pub(super) fn control_center_wheel(&mut self, hwnd: HWND, delta: i16) -> Result<()> {
+        if let Some(cc) = &mut self.control_center
+            && cc.hwnd() == hwnd
+        {
+            cc.scroll_sound_output(delta)?;
+        }
+        Ok(())
+    }
+
+    fn apply_slider_change(&mut self, change: SliderChange) -> Result<()> {
+        match change {
+            SliderChange::Master(pct) => {
+                let _ = self.dock_status_set_volume(pct);
+                if let Some(cc) = &mut self.control_center {
+                    cc.set_volume_state(&self.gfx, pct, false)?;
+                }
+            }
+            SliderChange::App(session_id, pct) => {
+                if let Some(cc) = &mut self.control_center {
+                    cc.set_app_volume_state(&self.gfx, &session_id, pct)?;
+                }
+                thread::Builder::new()
+                    .name("muelle-app-vol".into())
+                    .spawn(move || {
+                        let _ = audio_mixer::set_audio_session_volume(&session_id, pct);
+                    })
+                    .ok();
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn control_center_snapshot_ready(&mut self, hwnd: HWND, ptr: isize) -> Result<()> {
-        let Some(snap) = take_snapshot(ptr) else {
+        let Some(payload) = take_snapshot(ptr) else {
             return Ok(());
         };
         if let Some(cc) = &mut self.control_center
             && cc.hwnd() == hwnd
         {
-            cc.set_snapshot(&self.gfx, snap)?;
+            cc.set_snapshot(&self.gfx, payload)?;
         }
         Ok(())
     }
@@ -118,34 +214,24 @@ impl App {
         };
         match decoded {
             DecodedControlEvent::Move(point) => {
-                if let Some(pct) = self
+                if let Some(change) = self
                     .control_center
                     .as_ref()
                     .and_then(|cc| cc.handle_move(point))
                 {
-                    if let Some(bar) = &mut self.menubar {
-                        let _ = bar.set_control_center_volume(pct);
-                    }
-                    if let Some(cc) = &mut self.control_center {
-                        cc.set_volume_state(&self.gfx, pct, false)?;
-                    }
+                    self.apply_slider_change(change)?;
                 }
             }
             DecodedControlEvent::Base(DecodedEvent::Close | DecodedEvent::CloseAll) => {
                 self.control_center = None;
             }
             DecodedControlEvent::Base(DecodedEvent::Press(point)) => {
-                if let Some(pct) = self
+                if let Some(change) = self
                     .control_center
                     .as_mut()
                     .and_then(|cc| cc.handle_press(point))
                 {
-                    if let Some(bar) = &mut self.menubar {
-                        let _ = bar.set_control_center_volume(pct);
-                    }
-                    if let Some(cc) = &mut self.control_center {
-                        cc.set_volume_state(&self.gfx, pct, false)?;
-                    }
+                    self.apply_slider_change(change)?;
                 }
             }
             DecodedControlEvent::Base(DecodedEvent::Release(point)) => {
@@ -164,15 +250,11 @@ impl App {
                 }
                 match action {
                     ControlAction::ToggleMute => {
-                        if let Some(bar) = &mut self.menubar {
-                            bar.toggle_control_center_mute(&self.gfx)?;
-                        }
+                        self.dock_status_toggle_mute()?;
                         self.sync_control_center()?;
                     }
                     ControlAction::SetVolume(pct) => {
-                        if let Some(bar) = &mut self.menubar {
-                            let _ = bar.set_control_center_volume(pct);
-                        }
+                        let _ = self.dock_status_set_volume(pct);
                         if let Some(cc) = &mut self.control_center {
                             cc.set_volume_state(&self.gfx, pct, false)?;
                         }
@@ -208,6 +290,21 @@ impl App {
                                 ));
                             })
                             .ok();
+                    }
+                    ControlAction::SetAppVolume(id, pct) => {
+                        self.apply_slider_change(SliderChange::App(id, pct))?;
+                    }
+                    ControlAction::ToggleAppMute(id) => {
+                        if let Some(cc) = &mut self.control_center
+                            && let Some(next_muted) = cc.toggle_app_mute_state(&self.gfx, &id)?
+                        {
+                            thread::Builder::new()
+                                .name("muelle-app-mute".into())
+                                .spawn(move || {
+                                    let _ = audio_mixer::set_audio_session_mute(&id, next_muted);
+                                })
+                                .ok();
+                        }
                     }
                     ControlAction::SelectProjectMode(mode) => {
                         if let Some(cc) = &mut self.control_center {
@@ -356,9 +453,7 @@ impl App {
         .map_or(1.0, |m| m.scale);
         let widget = AccessoryWidget::open(
             &self.gfx,
-            screen,
-            anchor_x,
-            bar_bottom,
+            PopupAnchor::from_menu_bar_point(screen, anchor_x, bar_bottom),
             scale,
             crate::appearance::accessories(),
             self.detailed.accessories.clone(),
@@ -429,9 +524,7 @@ impl App {
         let icons = crate::tray::hidden_icons_snapshot(&promoted);
         let widget = crate::hidden_icons::HiddenIconsWidget::open(
             &self.gfx,
-            screen,
-            anchor_x,
-            bar_bottom,
+            PopupAnchor::from_menu_bar_point(screen, anchor_x, bar_bottom),
             system_anchor,
             scale,
             crate::appearance::menu_bar(),

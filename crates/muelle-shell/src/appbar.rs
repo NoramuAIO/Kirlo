@@ -58,8 +58,18 @@ fn keep_thickness(edge: Edge, mut rect: RECT, thickness: i32) -> RECT {
     rect
 }
 
-/// Verifies that the actual system work area still excludes `wanted` along `edge`.
-/// Explorer resets `rcWork` on shell restarts or taskbar auto-hide transitions.
+fn work_area_edge_matches(edge: Edge, work: RECT, wanted: RECT) -> bool {
+    const TOLERANCE: i32 = 2;
+    match edge {
+        Edge::Bottom => (work.bottom - wanted.top).abs() <= TOLERANCE,
+        Edge::Top => (work.top - wanted.bottom).abs() <= TOLERANCE,
+        Edge::Left => (work.left - wanted.right).abs() <= TOLERANCE,
+        Edge::Right => (work.right - wanted.left).abs() <= TOLERANCE,
+    }
+}
+
+/// Verifies that the actual system work area still excludes `wanted` along `edge`
+/// without stacking an oversized gap above the bar.
 fn work_area_clear(edge: Edge, screen: RECT, wanted: RECT) -> bool {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
@@ -73,13 +83,7 @@ fn work_area_clear(edge: Edge, screen: RECT, wanted: RECT) -> bool {
     if !ok {
         return true;
     }
-    let work = info.rcWork;
-    match edge {
-        Edge::Bottom => work.bottom <= wanted.top + 1,
-        Edge::Top => work.top >= wanted.bottom - 1,
-        Edge::Left => work.left >= wanted.right - 1,
-        Edge::Right => work.right <= wanted.left + 1,
-    }
+    work_area_edge_matches(edge, info.rcWork, wanted)
 }
 
 /// The system granted the strip: right edge, right depth. Along the edge it
@@ -142,6 +146,16 @@ impl AppBar {
         self.reserved = None;
     }
 
+    /// Returns whether the system work area currently aligns with `(edge, screen, thickness)`.
+    #[must_use]
+    pub fn matches_work_area(&self, edge: Edge, screen: RECT, thickness: i32) -> bool {
+        if thickness <= 0 {
+            return true;
+        }
+        let wanted = strip(edge, screen, thickness);
+        self.reserved == Some((edge, wanted)) && work_area_clear(edge, screen, wanted)
+    }
+
     /// Reserves a strip `thickness` pixels deep along `edge` of monitor
     /// `screen`. Calls the system only when the strip changes because each
     /// reservation triggers a settings-change notification; repeating it would
@@ -185,17 +199,20 @@ impl AppBar {
             rc: wanted,
             ..Default::default()
         };
-        // SAFETY: `data` has its size initialized and remains valid for both synchronous calls.
-        unsafe {
+        // SAFETY: `data` has its size initialized and remains valid for synchronous query/set.
+        let accept = unsafe {
             SHAppBarMessage(ABM_QUERYPOS, &mut data);
             // Another bar on the same edge (the Windows taskbar, before it is
             // hidden) pushes the strip inward, so preserve its thickness.
             data.rc = keep_thickness(edge, data.rc, thickness);
-            SHAppBarMessage(ABM_SETPOS, &mut data);
-        }
-        // Treat the reservation as complete only if the system granted the
-        // requested area; otherwise, retry on the next call.
-        self.reserved = granted(edge, data.rc, wanted).then_some((edge, wanted));
+            let ok = granted(edge, data.rc, wanted);
+            if ok {
+                SHAppBarMessage(ABM_SETPOS, &mut data);
+            }
+            ok
+        };
+        // Commit ABM_SETPOS only when the edge is free; otherwise retry once taskbar hides.
+        self.reserved = (accept && granted(edge, data.rc, wanted)).then_some((edge, wanted));
     }
 }
 
@@ -242,5 +259,24 @@ mod tests {
         assert!(!granted(Edge::Left, pushed, wanted));
         assert_eq!(keep_thickness(Edge::Left, pushed, 90).right, 138);
         assert_eq!(keep_thickness(Edge::Right, wanted, 60).left, 30);
+    }
+
+    #[test]
+    fn work_area_edge_matches_rejects_oversized_stacked_taskbar_gaps() {
+        let wanted = strip(Edge::Bottom, SCREEN, 80);
+        let exact = RECT {
+            bottom: 1000,
+            ..SCREEN
+        };
+        let double_stacked = RECT {
+            bottom: 952,
+            ..SCREEN
+        };
+        assert!(work_area_edge_matches(Edge::Bottom, exact, wanted));
+        assert!(!work_area_edge_matches(
+            Edge::Bottom,
+            double_stacked,
+            wanted
+        ));
     }
 }

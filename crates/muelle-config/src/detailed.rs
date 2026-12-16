@@ -14,7 +14,10 @@ use std::{
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::{Appearance, Config, ConfigError, CustomStartCategory, DockWidgetPosition, WeekStart};
+use crate::{
+    Appearance, Config, ConfigError, CustomStartCategory, DockStatusItemsConfig,
+    DockWidgetPosition, WeekStart,
+};
 
 pub const CONFIG_SECTION_NAMES: [&str; 8] = [
     "dock",
@@ -120,6 +123,7 @@ pub struct DockDetailedConfig {
     pub weather_position: DockWidgetPosition,
     pub show_clock: bool,
     pub clock_position: DockWidgetPosition,
+    pub status_items: DockStatusItemsConfig,
 }
 
 impl Default for DockDetailedConfig {
@@ -142,6 +146,7 @@ impl Default for DockDetailedConfig {
             weather_position: DockWidgetPosition::DockRight,
             show_clock: true,
             clock_position: DockWidgetPosition::DockRight,
+            status_items: DockStatusItemsConfig::default(),
         }
     }
 }
@@ -665,6 +670,7 @@ impl DetailedConfigs {
         self.dock.weather_position = config.weather_position;
         self.dock.show_clock = config.dock_clock;
         self.dock.clock_position = config.dock_clock_position;
+        self.dock.status_items = config.dock_status_items;
 
         self.start.enable_pins = config.start_menu_show_pinned;
         self.start.pinned_apps.clone_from(&config.start_menu_pinned);
@@ -766,6 +772,10 @@ impl DetailedConfigs {
         }
         if self.dock.clock_position != previous.dock.clock_position {
             config.dock_clock_position = self.dock.clock_position;
+            changed = true;
+        }
+        if self.dock.status_items != previous.dock.status_items {
+            config.dock_status_items = self.dock.status_items;
             changed = true;
         }
         if self.menubar.keep_windows_below != previous.menubar.keep_windows_below {

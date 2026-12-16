@@ -2,13 +2,14 @@
 //! started can finish even if the dock exits; no shell extension runs on its UI.
 
 use std::{
-    env,
+    env, fs,
     io::{Read, Write},
     os::windows::{io::AsRawHandle, process::CommandExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
         Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
         mpsc::{SyncSender, sync_channel},
     },
     thread,
@@ -16,7 +17,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use muelle_shell::{
-    files, jumplist, launcher,
+    elevation, files, jumplist, launcher,
     pins::{self, unpin_from_taskbar},
     recycle_bin, tracker,
 };
@@ -32,8 +33,10 @@ use windows::Win32::{
 };
 
 pub const FLAG: &str = "--shell-worker";
+pub const FILE_FLAG: &str = "--shell-worker-file";
 const MAX_REQUEST_BYTES: u64 = 4 * 1024 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+static WORKER_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
@@ -290,13 +293,34 @@ fn notify_failure(message: &'static str) {
     }
 }
 
+fn write_request_temp_file(bytes: &[u8]) -> Result<PathBuf> {
+    let seq = WORKER_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("muelle-work-{}-{seq}.json", std::process::id()));
+    fs::write(&path, bytes)?;
+    Ok(path)
+}
+
 fn start_helper(action: Action) -> Result<()> {
     let timeout = action.launch_timeout_ms();
+    let prefer_de_elevated =
+        elevation::is_current_process_elevated() && !matches!(action, Action::OpenAsAdmin { .. });
     let input = serde_json::to_vec(&action)?;
     if input.len() as u64 > MAX_REQUEST_BYTES {
         bail!("la operación contiene demasiados datos");
     }
-    let mut child = Command::new(env::current_exe()?)
+    let exe = env::current_exe()?;
+    if prefer_de_elevated && let Ok(req_path) = write_request_temp_file(&input) {
+        let req_str = req_path.to_string_lossy().into_owned();
+        let run = elevation::run_de_elevated_exe(&exe, &[FILE_FLAG, &req_str], timeout);
+        let _ = fs::remove_file(&req_path);
+        match run {
+            Ok(Some(0)) => return Ok(()),
+            Ok(Some(code)) => bail!("el auxiliar del shell terminó con código {code}"),
+            Ok(None) => bail!("el shell no respondió a la apertura en 30 segundos"),
+            Err(_) => {}
+        }
+    }
+    let mut child = Command::new(exe)
         .arg(FLAG)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -342,6 +366,26 @@ fn read_action(input: impl Read) -> Result<Action> {
         bail!("la operación contiene demasiados datos");
     }
     Ok(serde_json::from_slice(&bytes)?)
+}
+
+pub fn worker_main_file(path: &str) -> Result<()> {
+    // SAFETY: Suppress system modal error popups (missing DLLs or ordinals in 3rd-party shell extensions).
+    unsafe {
+        let _ = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+    }
+    let req_path = Path::new(path);
+    let bytes = fs::read(req_path);
+    let _ = fs::remove_file(req_path);
+    let bytes = bytes.with_context(|| format!("no se pudo leer el trabajo del shell `{path}`"))?;
+    let action = read_action(bytes.as_slice())?;
+    // SAFETY: The helper owns this apartment and balances it after the native
+    // shell action returns. Shell launch calls wait for activation before exit.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok()?;
+    }
+    let result = action.run();
+    unsafe { CoUninitialize() };
+    result
 }
 
 pub fn worker_main() -> Result<()> {

@@ -12,6 +12,7 @@ import {
   type DockDensity,
   type DockAutoHideSpeed,
   type DockHidingMode,
+  type DockStatusItemsConfig,
   type DockWidgetPosition,
   type GenieSpeed,
   type InstalledApp,
@@ -22,6 +23,7 @@ import {
   type StartContextMenuConfig,
   type StartMenuLayout,
   type StartMenuSize,
+  type StatusItemPlacement,
   type WeekStart,
   type UpdateInfo,
   type WindowsPreferences,
@@ -122,6 +124,18 @@ const DEFAULT_MENUBAR_RIGHT_ITEMS: MenuBarRightItemsConfig = {
   hiddenIcons: true,
   taskView: true,
   widgets: true,
+};
+
+const DEFAULT_DOCK_STATUS_ITEMS: DockStatusItemsConfig = {
+  controlCenter: "menuBar",
+  sound: "menuBar",
+  network: "menuBar",
+  bluetooth: "menuBar",
+  battery: "menuBar",
+  notifications: "menuBar",
+  search: "menuBar",
+  taskView: "menuBar",
+  widgets: "menuBar",
 };
 
 function renderHidingColorControl({
@@ -918,6 +932,45 @@ export function App() {
                   />
                 </SubRow>
               </Card>
+              <Card title={t.dockStatusTitle}>
+                <Row icon={<SettingIcon name="menu" />} label={t.dockStatusTitle} hint={t.dockStatusHint}>
+                  <span />
+                </Row>
+                {([
+                  ["controlCenter", t.dockStatusControlCenter, "menu"],
+                  ["sound", t.dockStatusSound, "indicators"],
+                  ["network", t.dockStatusNetwork, "indicators"],
+                  ["bluetooth", t.dockStatusBluetooth, "indicators"],
+                  ["battery", t.dockStatusBattery, "indicators"],
+                  ["notifications", t.dockStatusNotifications, "notifications"],
+                  ["search", t.dockStatusSearch, "windows"],
+                  ["taskView", t.dockStatusTaskView, "windows"],
+                  ["widgets", t.dockStatusWidgets, "windows"],
+                ] as const).map(([key, label, icon]) => {
+                  const statusItems = config.dockStatusItems ?? DEFAULT_DOCK_STATUS_ITEMS;
+                  return (
+                    <Row key={key} icon={<SettingIcon name={icon} />} label={label}>
+                      <Select<StatusItemPlacement>
+                        label={label}
+                        value={statusItems[key]}
+                        onChange={(value) =>
+                          update({
+                            dockStatusItems: { ...statusItems, [key]: value },
+                          })
+                        }
+                        options={[
+                          { value: "menuBar", label: t.dockPosMenuBar },
+                          { value: "farLeft", label: t.dockPosFarLeft },
+                          { value: "dockLeft", label: t.dockPosDockLeft },
+                          { value: "dockRight", label: t.dockPosDockRight },
+                          { value: "farRight", label: t.dockPosFarRight },
+                          { value: "hidden", label: t.dockPosHidden },
+                        ]}
+                      />
+                    </Row>
+                  );
+                })}
+              </Card>
               <Card>
                 <FeatureTiles
                   label={t.dockItems}
@@ -1637,6 +1690,13 @@ export function App() {
               <Card>
                 <Row icon={<SettingIcon name="start" />} label={t.autostart}>
                   <Toggle label={t.autostart} checked={autostart} onChange={changeAutostart} />
+                </Row>
+                <Row icon={<SettingIcon name="windows" />} label={t.runAsAdmin} hint={t.runAsAdminHint}>
+                  <Toggle
+                    label={t.runAsAdmin}
+                    checked={config.runAsAdmin ?? false}
+                    onChange={(runAsAdmin) => update({ runAsAdmin })}
+                  />
                 </Row>
                 <Row icon={<SettingIcon name="language" />} label={t.language}>
                   <Select<Language>

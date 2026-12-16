@@ -12,13 +12,26 @@ use crate::weather::{
     weather_length,
 };
 
+/// Canonical slot index in `WidgetsSpec::status_lengths` & `PlacedWidgets::status`.
+#[must_use]
+pub const fn slot_index(pos: DockWidgetPosition) -> usize {
+    match pos {
+        DockWidgetPosition::FarLeft => 0,
+        DockWidgetPosition::DockLeft => 1,
+        DockWidgetPosition::DockRight => 2,
+        DockWidgetPosition::FarRight => 3,
+    }
+}
+
 /// Active widget toggles and requested Dock/corner placements.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WidgetsSpec {
     pub weather: bool,
     pub weather_pos: DockWidgetPosition,
     pub clock: bool,
     pub clock_pos: DockWidgetPosition,
+    /// Along-axis logical lengths of Dock status capsules per slot (`[FarLeft, DockLeft, DockRight, FarRight]`).
+    pub status_lengths: [f32; 4],
 }
 
 impl WidgetsSpec {
@@ -34,6 +47,15 @@ impl WidgetsSpec {
                     self.clock_pos,
                     DockWidgetPosition::DockLeft | DockWidgetPosition::DockRight
                 ))
+            || self.status_lengths[1] > 0.0
+            || self.status_lengths[2] > 0.0
+    }
+
+    #[must_use]
+    pub const fn has_in_dock_right(self) -> bool {
+        (self.weather && matches!(self.weather_pos, DockWidgetPosition::DockRight))
+            || (self.clock && matches!(self.clock_pos, DockWidgetPosition::DockRight))
+            || self.status_lengths[2] > 0.0
     }
 }
 
@@ -42,6 +64,7 @@ impl WidgetsSpec {
 pub struct PlacedWidgets {
     pub weather: Option<Placement>,
     pub clock: Option<Placement>,
+    pub status: [Option<Placement>; 4],
     pub extra_left: f32,
     pub extra_right: f32,
 }
@@ -61,16 +84,22 @@ pub fn reserve_dock_widgets(
     metrics: &Metrics,
     edge: DockEdge,
 ) {
-    let mut left = Vec::with_capacity(2);
+    let mut left = Vec::with_capacity(3);
     if spec.clock && spec.clock_pos == DockWidgetPosition::DockLeft {
         left.push(clock_length(metrics.icon, edge));
     }
     if spec.weather && spec.weather_pos == DockWidgetPosition::DockLeft {
         left.push(weather_length(metrics.icon, edge));
     }
+    if spec.status_lengths[1] > 0.0 {
+        left.push(spec.status_lengths[1]);
+    }
     layout.reserve_leading(slot_span(&left, metrics.gap), metrics);
 
-    let mut right = Vec::with_capacity(2);
+    let mut right = Vec::with_capacity(3);
+    if spec.status_lengths[2] > 0.0 {
+        right.push(spec.status_lengths[2]);
+    }
     if spec.weather && spec.weather_pos == DockWidgetPosition::DockRight {
         right.push(weather_length(metrics.icon, edge));
     }
@@ -93,7 +122,7 @@ pub fn corner_clearances(
     let pad = metrics.padding;
     let gap = metrics.gap;
     let measure = |pos: DockWidgetPosition| -> f32 {
-        let mut pods = Vec::with_capacity(2);
+        let mut pods = Vec::with_capacity(3);
         let mut max_growth = 0.0f32;
         if spec.clock && spec.clock_pos == pos {
             let len = clock_length(metrics.icon, edge) + 2.0 * pad;
@@ -104,6 +133,10 @@ pub fn corner_clearances(
             let len = weather_length(metrics.icon, edge) + 2.0 * pad;
             pods.push(len);
             max_growth = max_growth.max(len * (hover_cap - 1.0));
+        }
+        let s_len = spec.status_lengths[slot_index(pos)];
+        if s_len > 0.0 {
+            pods.push(s_len + 2.0 * pad);
         }
         if pods.is_empty() {
             0.0
@@ -212,8 +245,9 @@ pub fn place_widgets(input: &PlaceInput) -> PlacedWidgets {
 
     let mut weather_rect = None;
     let mut clock_rect = None;
+    let mut status_rects: [Option<(Rect, WidgetAnchor, bool)>; 4] = [None; 4];
 
-    // DockLeft: [Clock (outer)] [gap] [Weather (inner)] before apps.
+    // DockLeft: [Clock (outer)] [gap] [Weather] [gap] [Status (inner)] before apps.
     // Anchored at End so left edge expands outward smoothly without colliding with icons or each other.
     let mut dock_left_cursor = input.rest_left + padding;
     if input.spec.clock && input.spec.clock_pos == DockWidgetPosition::DockLeft {
@@ -246,9 +280,22 @@ pub fn place_widgets(input: &PlaceInput) -> PlacedWidgets {
             WidgetAnchor::End,
             false,
         ));
+        dock_left_cursor += w_len + input.gap;
+    }
+    if input.spec.status_lengths[1] > 0.0 {
+        status_rects[1] = Some((
+            Rect {
+                x: dock_left_cursor,
+                y: padding,
+                width: input.spec.status_lengths[1],
+                height: input.icon,
+            },
+            WidgetAnchor::Start,
+            false,
+        ));
     }
 
-    // DockRight: [Weather (inner)] [gap] [Clock (outer)] after apps.
+    // DockRight: [Status (inner)] [gap] [Weather] [gap] [Clock (outer)] after apps.
     // Anchored at Start so right edge expands outward smoothly without colliding with icons or each other.
     let dock_clock_right =
         input.spec.clock && input.spec.clock_pos == DockWidgetPosition::DockRight;
@@ -280,6 +327,20 @@ pub fn place_widgets(input: &PlaceInput) -> PlacedWidgets {
             WidgetAnchor::Start,
             false,
         ));
+        dock_right_cursor -= w_len + input.gap;
+    }
+    if input.spec.status_lengths[2] > 0.0 {
+        let s_len = input.spec.status_lengths[2];
+        status_rects[2] = Some((
+            Rect {
+                x: dock_right_cursor - s_len,
+                y: padding,
+                width: s_len,
+                height: input.icon,
+            },
+            WidgetAnchor::End,
+            false,
+        ));
     }
 
     // FarLeft standalone capsules at monitor start corner.
@@ -301,6 +362,20 @@ pub fn place_widgets(input: &PlaceInput) -> PlacedWidgets {
     if input.spec.weather && input.spec.weather_pos == DockWidgetPosition::FarLeft {
         let outer = w_len + 2.0 * padding;
         weather_rect = Some((
+            Rect {
+                x: far_left_u,
+                y: 0.0,
+                width: outer,
+                height: input.dock_height,
+            },
+            WidgetAnchor::Start,
+            true,
+        ));
+        far_left_u += outer + input.gap;
+    }
+    if input.spec.status_lengths[0] > 0.0 {
+        let outer = input.spec.status_lengths[0] + 2.0 * padding;
+        status_rects[0] = Some((
             Rect {
                 x: far_left_u,
                 y: 0.0,
@@ -340,6 +415,20 @@ pub fn place_widgets(input: &PlaceInput) -> PlacedWidgets {
             WidgetAnchor::End,
             true,
         ));
+        far_right_u -= outer + input.gap;
+    }
+    if input.spec.status_lengths[3] > 0.0 {
+        let outer = input.spec.status_lengths[3] + 2.0 * padding;
+        status_rects[3] = Some((
+            Rect {
+                x: far_right_u - outer,
+                y: 0.0,
+                width: outer,
+                height: input.dock_height,
+            },
+            WidgetAnchor::End,
+            true,
+        ));
     }
 
     let materialize = |entry: Option<(Rect, WidgetAnchor, bool)>| {
@@ -351,6 +440,7 @@ pub fn place_widgets(input: &PlaceInput) -> PlacedWidgets {
     PlacedWidgets {
         weather: materialize(weather_rect),
         clock: materialize(clock_rect),
+        status: status_rects.map(materialize),
         extra_left,
         extra_right,
     }
@@ -440,6 +530,7 @@ mod tests {
                         weather_pos: w_pos,
                         clock: true,
                         clock_pos: c_pos,
+                        status_lengths: [72.0, 72.0, 72.0, 72.0],
                     };
                     let mut dock = layout(&[ItemKind::Icon; 6], &metrics);
                     reserve_dock_widgets(spec, &mut dock, &metrics, edge);
@@ -466,16 +557,27 @@ mod tests {
                     let (Some(w), Some(c)) = (placed.weather, placed.clock) else {
                         panic!("missing placement on edge={edge:?} w={w_pos:?} c={c_pos:?}");
                     };
-                    let disjoint_x =
-                        w.bounds.right <= c.bounds.left || c.bounds.right <= w.bounds.left;
-                    let disjoint_y =
-                        w.bounds.bottom <= c.bounds.top || c.bounds.bottom <= w.bounds.top;
+                    let disjoint =
+                        |a: windows::Win32::Foundation::RECT,
+                         b: windows::Win32::Foundation::RECT| {
+                            a.right <= b.left
+                                || b.right <= a.left
+                                || a.bottom <= b.top
+                                || b.bottom <= a.top
+                        };
                     assert!(
-                        disjoint_x || disjoint_y,
+                        disjoint(w.bounds, c.bounds),
                         "overlap on edge={edge:?} w={w_pos:?} c={c_pos:?}: w={:?} c={:?}",
                         w.bounds,
                         c.bounds
                     );
+                    for s_opt in placed.status {
+                        let Some(s) = s_opt else {
+                            panic!("status placement present");
+                        };
+                        assert!(disjoint(s.bounds, w.bounds));
+                        assert!(disjoint(s.bounds, c.bounds));
+                    }
                 }
             }
         }

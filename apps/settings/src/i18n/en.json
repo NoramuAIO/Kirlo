@@ -405,5 +405,20 @@
   "startCatUtilities": "Utilities",
   "startCatOther": "Other",
   "startMenuCategoryHide": "Hide",
-  "startMenuCategoryRestore": "Restore"
+  "startMenuCategoryRestore": "Restore",
+  "dockStatusTitle": "Status icons & Menu Bar items",
+  "dockStatusHint": "Choose whether each status icon sits in the top Menu Bar or moves onto the Dock or screen corners.",
+  "dockPosMenuBar": "Top Menu Bar",
+  "dockPosHidden": "Hidden",
+  "dockStatusControlCenter": "Control Center",
+  "dockStatusSound": "Sound & Volume Mixer",
+  "dockStatusNetwork": "Network / Ethernet",
+  "dockStatusBluetooth": "Bluetooth",
+  "dockStatusBattery": "Battery",
+  "dockStatusNotifications": "Notifications",
+  "dockStatusSearch": "Search",
+  "dockStatusTaskView": "Task View",
+  "dockStatusWidgets": "Widgets",
+  "runAsAdmin": "Run Muelle as Administrator",
+  "runAsAdminHint": "Grants administrator privileges so Muelle can manage elevated apps (like Task Manager) for Alt+Tab, Win+Tab, and Dock actions. Prompts UAC once when turned on."
 }

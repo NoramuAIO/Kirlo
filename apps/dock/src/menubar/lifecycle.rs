@@ -120,6 +120,10 @@ impl MenuBar {
                 (&raw const enable).cast(),
                 size_of::<BOOL>() as u32,
             );
+            muelle_shell::elevation::allow_uipi_messages(
+                hwnd,
+                &[windows::Win32::UI::WindowsAndMessaging::WM_CLOSE],
+            );
             hwnd
         };
         let target = unsafe {
