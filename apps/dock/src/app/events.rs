@@ -149,6 +149,8 @@ pub fn menu_bar_clicked(x: f32, y: f32) {
         let acc_popup = app.config.accessory_widget_on_click
             && app.detailed.accessories.open_widget_on_click
             && app.detailed.menubar.accessory_click_opens_widget;
+        let ai_detailed_bar =
+            app.config.ai_usage && app.config.ai_usage_detail_mode.detailed_for_menu_bar();
         if let Some(bar) = &mut app.menubar {
             if let Some(anchor) = bar.input_switcher_anchor(x, y) {
                 bar.dismiss_island(&app.gfx)?;
@@ -185,6 +187,16 @@ pub fn menu_bar_clicked(x: f32, y: f32) {
                     anchor_x,
                     bar_bottom,
                     devices,
+                }));
+            }
+            if ai_detailed_bar
+                && let Some((screen, anchor_x, bar_bottom)) = bar.ai_usage_anchor(x, y)
+            {
+                bar.dismiss_island(&app.gfx)?;
+                return Ok(Some(Outside::ToggleAiUsage {
+                    screen,
+                    anchor_x,
+                    bar_bottom,
                 }));
             }
             if custom_cc && let Some((screen, bar_bounds)) = bar.control_center_anchor(x, y) {
@@ -241,6 +253,8 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
         let acc_popup = app.config.accessory_widget_on_click
             && app.detailed.accessories.open_widget_on_click
             && app.detailed.menubar.accessory_click_opens_widget;
+        let ai_detailed_bar =
+            app.config.ai_usage && app.config.ai_usage_detail_mode.detailed_for_menu_bar();
         let gfx = app.gfx.clone();
         let primary_devices = app
             .menubar
@@ -299,6 +313,16 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                                 anchor_x,
                                 bar_bottom,
                                 devices: primary_devices.clone(),
+                            }));
+                        }
+                        if ai_detailed_bar
+                            && let Some((screen, anchor_x, bar_bottom)) = bar.ai_usage_anchor(x, y)
+                        {
+                            bar.dismiss_island(&gfx)?;
+                            return Ok(Some(Outside::ToggleAiUsage {
+                                screen,
+                                anchor_x,
+                                bar_bottom,
                             }));
                         }
                         if custom_cc
@@ -697,6 +721,7 @@ pub fn menu_bar_refresh() {
         }
         app.take_bar_cue();
         app.sync_dock_status();
+        app.sync_ai_usage_from_menu_bar()?;
         Ok(())
     });
 }
@@ -715,6 +740,7 @@ pub fn menu_bar_tick() {
         }
         app.take_bar_cue();
         app.sync_dock_status();
+        app.sync_ai_usage_from_menu_bar()?;
         Ok(())
     });
 }
@@ -1004,6 +1030,17 @@ pub(super) unsafe extern "system" fn wndproc(
         super::dock_status::STATUS_CHANGED => {
             with_app("cambio de estado del dock", App::dock_status_changed)
         }
+        super::dock_status::AI_USAGE_CHANGED => with_app("uso de IA", App::ai_usage_changed),
+        crate::ai_usage_popup::POPUP_EVENT => with_app("panel de uso de IA", |app| {
+            let pt = POINT {
+                x: (l.0 as u32 & 0xffff) as i16 as i32,
+                y: ((l.0 as u32 >> 16) & 0xffff) as i16 as i32,
+            };
+            app.ai_usage_popup_event(HWND(w.0 as *mut _), pt)
+        }),
+        crate::ai_usage_popup::POPUP_WHEEL => with_app("rueda en uso de IA", |app| {
+            app.ai_usage_popup_wheel(HWND(w.0 as *mut _), l.0 as u16 as i16)
+        }),
         WM_TIMER if w.0 == super::clock_widget::TIMER => {
             with_app("actualización de reloj del dock", App::dock_clock_tick)
         }
@@ -1283,6 +1320,7 @@ impl App {
             || self.control_center.is_some()
             || self.accessory_widget.is_some()
             || self.hidden_icons.is_some()
+            || self.ai_usage_popup.is_some()
             || self.group_view.is_some()
             || self.preview.is_some()
             || self.task_view.is_some()
@@ -1395,6 +1433,15 @@ impl App {
             && !(lmb_down && bar_trigger == Some(crate::menubar::PopupTriggerKind::HiddenIcons))
         {
             self.hidden_icons = None;
+        }
+
+        if self
+            .ai_usage_popup
+            .as_ref()
+            .is_some_and(|ai| !hwnd_contains_point(ai.hwnd(), pt))
+            && !(lmb_down && bar_trigger == Some(crate::menubar::PopupTriggerKind::AiUsage))
+        {
+            self.ai_usage_popup = None;
         }
 
         if self

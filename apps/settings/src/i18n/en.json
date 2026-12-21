@@ -419,6 +419,13 @@
   "dockStatusSearch": "Search",
   "dockStatusTaskView": "Task View",
   "dockStatusWidgets": "Widgets",
+  "dockStatusAiUsage": "AI Usage",
+  "aiUsageDetailMode": "Detailed AI Usage view (charts & peak hours)",
+  "aiUsageDetailModeHint": "Shows hourly usage charts, peak usage time, remaining quota, and reset countdowns in the AI Usage popup.",
+  "aiUsageDetailBoth": "Both (Dock & Menu Bar)",
+  "aiUsageDetailDockOnly": "Dock only",
+  "aiUsageDetailMenuBarOnly": "Menu Bar only",
+  "aiUsageDetailOff": "Compact only",
   "runAsAdmin": "Run Muelle as Administrator",
   "runAsAdminHint": "Grants administrator privileges so Muelle can manage elevated apps (like Task Manager) for Alt+Tab, Win+Tab, and Dock actions. Prompts UAC once when turned on."
 }

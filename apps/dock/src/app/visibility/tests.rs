@@ -140,6 +140,8 @@ impl Fixture {
             control_center: None,
             accessory_widget: None,
             hidden_icons: None,
+            ai_usage_popup: None,
+            ai_usage_history: Default::default(),
             toast_overlay: None,
             toast_watch: None,
             alt_tab: None,

@@ -143,7 +143,7 @@ impl Snapshot {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
 pub enum Provider {
     Claude,
@@ -170,6 +170,26 @@ impl Provider {
             Self::OpenCode => "OpenCode Go",
             Self::Gemini => "Gemini",
             Self::Zai => "Z.ai GLM",
+        }
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::OpenCode => "opencode",
+            Self::Gemini => "gemini",
+            Self::Zai => "zai",
+        }
+    }
+
+    pub const fn accent_rgb(self) -> [u8; 3] {
+        match self {
+            Self::Claude => [217, 119, 87],
+            Self::Codex => [135, 190, 245],
+            Self::OpenCode => [132, 196, 166],
+            Self::Gemini => [111, 146, 255],
+            Self::Zai => [79, 110, 247],
         }
     }
 }

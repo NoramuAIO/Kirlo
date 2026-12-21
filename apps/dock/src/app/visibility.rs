@@ -706,6 +706,7 @@ impl App {
                 self.control_center = None;
                 self.accessory_widget = None;
                 self.hidden_icons = None;
+                self.ai_usage_popup = None;
                 self.toast_overlay = None;
                 self.alt_tab = None;
             }

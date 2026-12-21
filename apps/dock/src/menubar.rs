@@ -21,7 +21,7 @@ mod events;
 mod island;
 mod keyboard;
 mod lifecycle;
-mod paint;
+pub(crate) mod paint;
 mod panels;
 mod render;
 mod visibility;

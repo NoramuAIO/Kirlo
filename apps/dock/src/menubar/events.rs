@@ -43,6 +43,7 @@ pub enum PopupTriggerKind {
     HiddenIcons,
     TaskView,
     Search,
+    AiUsage,
 }
 
 impl MenuBar {
@@ -456,6 +457,36 @@ impl MenuBar {
         Some((screen, anchor_x, self.bounds.bottom))
     }
 
+    /// If `(x, y)` hits the AI Usage trigger segment in the top Menu Bar, returns
+    /// display bounds + horizontal center + bar bottom for anchoring the detailed popup.
+    pub fn ai_usage_anchor(&self, x: f32, y: f32) -> Option<(RECT, i32, i32)> {
+        let height = (self.bounds.bottom - self.bounds.top) as f32;
+        if y < 0.0 || y >= height {
+            return None;
+        }
+        let hit = self.island_hits.iter().find(|hit| {
+            matches!(hit.action, IslandAction::Toggle(Island::Usage)) && hit.at(x, y)
+        })?;
+        let screen = self.look.as_ref().map_or(self.bounds, |look| look.screen);
+        let anchor_x = self.bounds.left + ((hit.bounds.0 + hit.bounds.2) * 0.5).round() as i32;
+        Some((screen, anchor_x, self.bounds.bottom))
+    }
+
+    pub fn ai_usage_state(&self) -> Option<(Snapshot, ActiveProviders, bool)> {
+        let monitor = self.usage.as_ref()?;
+        Some((
+            monitor.snapshot(),
+            monitor.active_providers(),
+            monitor.is_refreshing(),
+        ))
+    }
+
+    pub fn refresh_ai_usage(&mut self, force: bool) {
+        if let Some(monitor) = &mut self.usage {
+            monitor.refresh(force);
+        }
+    }
+
     /// Identifies which popup-toggling status trigger sits at `screen_pt`, across primary and mirror bars.
     pub fn popup_trigger_at(&self, screen_pt: POINT) -> Option<PopupTriggerKind> {
         let check_bar = |bar: &MenuBar| -> Option<PopupTriggerKind> {
@@ -477,6 +508,9 @@ impl MenuBar {
             }
             if bar.accessory_widget_anchor(x, y).is_some() {
                 return Some(PopupTriggerKind::AccessoryWidget);
+            }
+            if bar.ai_usage_anchor(x, y).is_some() {
+                return Some(PopupTriggerKind::AiUsage);
             }
             if bar.task_view_anchor(x, y) {
                 return Some(PopupTriggerKind::TaskView);
@@ -555,6 +589,7 @@ impl MenuBar {
             volume: self.status.volume,
             bluetooth_on: self.status.bluetooth_on,
             battery: self.look.as_ref().and_then(|look| look.battery),
+            ..Default::default()
         }
     }
 

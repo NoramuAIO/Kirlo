@@ -352,7 +352,7 @@ static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 static CONFIG_CHANGED: OnceLock<u32> = OnceLock::new();
 /// Dock visual window, used to close it from the Ctrl+C handler running on
 /// another thread.
-static MAIN_WINDOW: AtomicIsize = AtomicIsize::new(0);
+pub(crate) static MAIN_WINDOW: AtomicIsize = AtomicIsize::new(0);
 static DROP_WINDOW: AtomicIsize = AtomicIsize::new(0);
 /// Messages `with_app_then` had to discard because the app state was borrowed.
 static DROPPED_EVENTS: AtomicU32 = AtomicU32::new(0);
@@ -500,6 +500,11 @@ pub(crate) enum Outside {
         anchor_x: i32,
         bar_bottom: i32,
         devices: Vec<muelle_shell::accessories::Device>,
+    },
+    ToggleAiUsage {
+        screen: RECT,
+        anchor_x: i32,
+        bar_bottom: i32,
     },
     TaskViewWindowMenu {
         gfx: Gfx,
@@ -903,6 +908,8 @@ pub(crate) struct App {
     app_usage: muelle_config::AppUsageStore,
     control_center: Option<crate::control_center::ControlCenter>,
     accessory_widget: Option<crate::accessory_widget::AccessoryWidget>,
+    ai_usage_popup: Option<crate::ai_usage_popup::AiUsagePopup>,
+    ai_usage_history: muelle_config::AiUsageHistoryStore,
     alt_tab: Option<crate::alt_tab::AltTabSwitcher>,
     task_view: Option<crate::task_view::TaskView>,
     popup_outside_watch: Option<crate::popup_dismiss::PopupOutsideClickWatch>,

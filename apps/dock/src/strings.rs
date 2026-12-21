@@ -160,6 +160,19 @@ pub struct Strings {
     pub dock_status_search: &'static str,
     pub dock_status_task_view: &'static str,
     pub dock_status_widgets: &'static str,
+    pub dock_status_ai_usage: &'static str,
+    pub usage_remaining: &'static str,
+    pub usage_peak_hour: &'static str,
+    pub usage_next_reset: &'static str,
+    pub usage_chart_hourly: &'static str,
+    pub usage_chart_trend: &'static str,
+    pub usage_all_providers: &'static str,
+    pub usage_no_active_clients: &'static str,
+    pub usage_no_history_yet: &'static str,
+    pub usage_pace_ok: &'static str,
+    pub usage_pace_fast: &'static str,
+    pub usage_detail_toggle: &'static str,
+    pub usage_compact_toggle: &'static str,
 }
 
 /// 0 = not chosen yet (follow Windows). Nonzero values identify static catalogs.

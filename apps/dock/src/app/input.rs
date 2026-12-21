@@ -305,6 +305,7 @@ impl App {
         self.control_center = None;
         self.accessory_widget = None;
         self.hidden_icons = None;
+        self.ai_usage_popup = None;
         if self.task_view.take().is_some() {
             let _ = self.stop_following();
         }

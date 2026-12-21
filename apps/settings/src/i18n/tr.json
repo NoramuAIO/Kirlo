@@ -419,6 +419,13 @@
   "dockStatusSearch": "Arama",
   "dockStatusTaskView": "Görev Görünümü",
   "dockStatusWidgets": "Widget'lar",
+  "dockStatusAiUsage": "AI Kullanımı",
+  "aiUsageDetailMode": "Detaylı AI Kullanımı görünümü (grafikler ve yoğun saat)",
+  "aiUsageDetailModeHint": "AI Kullanımı panelinde saatlik kullanım grafiği, en yoğun kullanım saati, kalan kota yüzdesi ve sıfırlanma geri sayımını gösterir.",
+  "aiUsageDetailBoth": "Her ikisinde (Dock ve Üst Bar)",
+  "aiUsageDetailDockOnly": "Yalnızca Dock'ta",
+  "aiUsageDetailMenuBarOnly": "Yalnızca Üst Barda",
+  "aiUsageDetailOff": "Yalnızca kompakt",
   "runAsAdmin": "Muelle'yi Yönetici olarak çalıştır",
   "runAsAdminHint": "Görev Yöneticisi gibi yönetici izinli uygulamalarda Alt+Tab, Win+Tab ve Dock işlemlerinin çalışması için yönetici yetkisi verir. Etkinleştirildiğinde UAC onayı ister."
 }

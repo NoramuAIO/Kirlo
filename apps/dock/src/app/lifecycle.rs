@@ -321,6 +321,10 @@ pub fn run() -> Result<()> {
             app_usage: muelle_config::AppUsageStore::load(&muelle_config::default_usage_path()),
             control_center: None,
             accessory_widget: None,
+            ai_usage_popup: None,
+            ai_usage_history: muelle_config::AiUsageHistoryStore::load(
+                &muelle_config::default_ai_usage_history_path(),
+            ),
             alt_tab: None,
             task_view: None,
             popup_outside_watch: None,

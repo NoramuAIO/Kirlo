@@ -12,8 +12,13 @@ use std::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod ai_usage_history;
 pub mod detailed;
 pub mod usage;
+pub use ai_usage_history::{
+    AiUsageHistoryStore, AiUsageSample, PacingSummary, ProviderLastReading,
+    default_ai_usage_history_path, remaining_percent, window_pacing,
+};
 pub use detailed::{
     AccessoryWidgetDetailedConfig, AltTabDetailedConfig, CONFIG_SECTION_NAMES,
     CalendarDetailedConfig, ControlCenterDetailedConfig, DetailedConfigs, DockDetailedConfig,
@@ -134,6 +139,8 @@ pub struct Config {
     pub menu_bar_smart_hide: bool,
     /// Show supported AI providers' plan usage in the menu bar.
     pub ai_usage: bool,
+    /// Where to render the detailed AI Usage dashboard (charts, peak hour, remaining quota).
+    pub ai_usage_detail_mode: AiUsageDetailMode,
     /// Show what is playing (title, controls) in the menu bar. With this and
     /// `ai_usage` off there is no island at all (issue #28).
     pub menu_bar_music: bool,
@@ -508,6 +515,30 @@ impl StatusItemPlacement {
     }
 }
 
+/// Where the rich charted AI Usage view is shown (Dock, Menu Bar, both, or compact only).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AiUsageDetailMode {
+    DockOnly,
+    MenuBarOnly,
+    Off,
+    #[default]
+    #[serde(other)]
+    Both,
+}
+
+impl AiUsageDetailMode {
+    #[must_use]
+    pub const fn detailed_for_dock(self) -> bool {
+        matches!(self, Self::Both | Self::DockOnly)
+    }
+
+    #[must_use]
+    pub const fn detailed_for_menu_bar(self) -> bool {
+        matches!(self, Self::Both | Self::MenuBarOnly)
+    }
+}
+
 /// Per-item placement configuration for status widgets movable from Menu Bar to Dock.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -522,6 +553,7 @@ pub struct DockStatusItemsConfig {
     pub search: StatusItemPlacement,
     pub task_view: StatusItemPlacement,
     pub widgets: StatusItemPlacement,
+    pub ai_usage: StatusItemPlacement,
 }
 
 impl DockStatusItemsConfig {
@@ -537,6 +569,7 @@ impl DockStatusItemsConfig {
             self.search,
             self.task_view,
             self.widgets,
+            self.ai_usage,
         ]
         .into_iter()
         .any(|p| p.dock_position().is_some())
@@ -905,6 +938,7 @@ impl Default for Config {
             menu_bar_auto_hide: false,
             menu_bar_smart_hide: false,
             ai_usage: true,
+            ai_usage_detail_mode: AiUsageDetailMode::default(),
             menu_bar_music: true,
             menu_bar_island_style: IslandStyle::Notch,
             menu_bar_island_hover_expand: false,

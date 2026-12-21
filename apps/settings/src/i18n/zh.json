@@ -419,6 +419,13 @@
   "dockStatusSearch": "搜索",
   "dockStatusTaskView": "任务视图",
   "dockStatusWidgets": "小组件",
+  "dockStatusAiUsage": "AI 用量",
+  "aiUsageDetailMode": "详细 AI 用量视图（图表与高峰时段）",
+  "aiUsageDetailModeHint": "在 AI 用量面板中显示每小时活跃图表、高峰时段、剩余配额和重置倒计时。",
+  "aiUsageDetailBoth": "全部显示（程序坞和顶部栏）",
+  "aiUsageDetailDockOnly": "仅在程序坞中",
+  "aiUsageDetailMenuBarOnly": "仅在顶部栏中",
+  "aiUsageDetailOff": "仅精简视图",
   "runAsAdmin": "以管理员身份运行 Muelle",
   "runAsAdminHint": "授予管理员权限，以便在任务管理器等提权应用中正常使用 Alt+Tab、Win+Tab 和程序坞。开启时会弹出 UAC 提示。"
 }

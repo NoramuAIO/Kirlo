@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  type AiUsageDetailMode,
   type Appearance,
   type Config,
   type CustomStartCategory,
@@ -136,6 +137,7 @@ const DEFAULT_DOCK_STATUS_ITEMS: DockStatusItemsConfig = {
   search: "menuBar",
   taskView: "menuBar",
   widgets: "menuBar",
+  aiUsage: "menuBar",
 };
 
 function renderHidingColorControl({
@@ -946,6 +948,7 @@ export function App() {
                   ["search", t.dockStatusSearch, "windows"],
                   ["taskView", t.dockStatusTaskView, "windows"],
                   ["widgets", t.dockStatusWidgets, "windows"],
+                  ["aiUsage", t.dockStatusAiUsage, "indicators"],
                 ] as const).map(([key, label, icon]) => {
                   const statusItems = config.dockStatusItems ?? DEFAULT_DOCK_STATUS_ITEMS;
                   return (
@@ -970,6 +973,19 @@ export function App() {
                     </Row>
                   );
                 })}
+                <Row icon={<SettingIcon name="indicators" />} label={t.aiUsageDetailMode} hint={t.aiUsageDetailModeHint}>
+                  <Select<AiUsageDetailMode>
+                    label={t.aiUsageDetailMode}
+                    value={config.aiUsageDetailMode ?? "both"}
+                    onChange={(aiUsageDetailMode) => update({ aiUsageDetailMode })}
+                    options={[
+                      { value: "both", label: t.aiUsageDetailBoth },
+                      { value: "dockOnly", label: t.aiUsageDetailDockOnly },
+                      { value: "menuBarOnly", label: t.aiUsageDetailMenuBarOnly },
+                      { value: "off", label: t.aiUsageDetailOff },
+                    ]}
+                  />
+                </Row>
               </Card>
               <Card>
                 <FeatureTiles
@@ -1544,6 +1560,23 @@ export function App() {
                     value={config.accessoryWidgetAppearance ?? config.appearance ?? "auto"}
                     options={themeChoices}
                     onChange={(accessoryWidgetAppearance) => update({ accessoryWidgetAppearance })}
+                  />
+                </SubRow>
+                <SubRow
+                  label={t.aiUsageDetailMode}
+                  hint={t.aiUsageDetailModeHint}
+                  open={config.menuBar && config.aiUsage}
+                >
+                  <Select<AiUsageDetailMode>
+                    label={t.aiUsageDetailMode}
+                    value={config.aiUsageDetailMode ?? "both"}
+                    onChange={(aiUsageDetailMode) => update({ aiUsageDetailMode })}
+                    options={[
+                      { value: "both", label: t.aiUsageDetailBoth },
+                      { value: "dockOnly", label: t.aiUsageDetailDockOnly },
+                      { value: "menuBarOnly", label: t.aiUsageDetailMenuBarOnly },
+                      { value: "off", label: t.aiUsageDetailOff },
+                    ]}
                   />
                 </SubRow>
                 <SubRow label={t.menuBarRightItems} hint={t.menuBarRightItemsHint} stacked open={config.menuBar}>

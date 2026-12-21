@@ -167,6 +167,9 @@ impl App {
         if let Some(cc) = &self.control_center {
             cc.refresh_backdrops(&self.gfx)?;
         }
+        if let Some(ai) = &self.ai_usage_popup {
+            ai.refresh_backdrops(&self.gfx)?;
+        }
         if let Some(acc) = &self.accessory_widget {
             acc.refresh_backdrops(&self.gfx)?;
         }

@@ -25,6 +25,7 @@ export type MascotCharacter =
 export type DockPosition = "left" | "bottom" | "right";
 export type DockWidgetPosition = "farLeft" | "dockLeft" | "dockRight" | "farRight";
 export type StatusItemPlacement = DockWidgetPosition | "menuBar" | "hidden";
+export type AiUsageDetailMode = "both" | "dockOnly" | "menuBarOnly" | "off";
 export interface DockStatusItemsConfig {
   controlCenter: StatusItemPlacement;
   sound: StatusItemPlacement;
@@ -35,6 +36,7 @@ export interface DockStatusItemsConfig {
   search: StatusItemPlacement;
   taskView: StatusItemPlacement;
   widgets: StatusItemPlacement;
+  aiUsage: StatusItemPlacement;
 }
 export type DockDensity = "compact" | "normal" | "spacious";
 export type DockAutoHideSpeed = "smooth" | "normal" | "fast";
@@ -327,6 +329,7 @@ export interface Config {
   dockClock?: boolean;
   dockClockPosition?: DockWidgetPosition;
   dockStatusItems?: DockStatusItemsConfig;
+  aiUsageDetailMode?: AiUsageDetailMode;
   runAsAdmin?: boolean;
   weatherTemperatureUnit?: WeatherTemperatureUnit;
   weatherLocation?: WeatherLocation | null;

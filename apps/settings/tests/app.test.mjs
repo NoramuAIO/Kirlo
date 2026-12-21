@@ -1953,6 +1953,8 @@ test("dock status item placement selectors and runAsAdmin toggle save cleanly ac
   for (const lang of Object.values(texts)) {
     assert.ok(lang.dockStatusTitle);
     assert.ok(lang.dockStatusSound);
+    assert.ok(lang.dockStatusAiUsage);
+    assert.ok(lang.aiUsageDetailMode);
     assert.ok(lang.runAsAdmin);
   }
   const dockView = fixture("dock", {});
@@ -1963,7 +1965,26 @@ test("dock status item placement selectors and runAsAdmin toggle save cleanly ac
     await settle();
     assert.equal(dockView.calls.at(-1).dockStatusItems.sound, "dockRight");
     assert.equal(dockView.calls.at(-1).dockStatusItems.controlCenter, "menuBar");
+
+    dockView.change(texts.en.dockStatusAiUsage, "dockLeft");
+    dockView.fire(32);
+    await settle();
+    assert.equal(dockView.calls.at(-1).dockStatusItems.aiUsage, "dockLeft");
+
+    dockView.change(texts.en.aiUsageDetailMode, "dockOnly");
+    dockView.fire(32);
+    await settle();
+    assert.deepEqual(dockView.calls.at(-1), { aiUsageDetailMode: "dockOnly" });
   } finally { unmountDock(); }
+
+  const menuView = fixture("menubar", { menuBar: true, aiUsage: true, aiUsageDetailMode: "both" });
+  const unmountMenu = await menuView.mount();
+  try {
+    menuView.change(texts.en.aiUsageDetailMode, "menuBarOnly");
+    menuView.fire(32);
+    await settle();
+    assert.deepEqual(menuView.calls.at(-1), { aiUsageDetailMode: "menuBarOnly" });
+  } finally { unmountMenu(); }
 
   const systemView = fixture("system", { runAsAdmin: false });
   const unmountSys = await systemView.mount();

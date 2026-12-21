@@ -63,13 +63,15 @@ pub enum StatusItemKind {
     Sound,
     ControlCenter,
     Notifications,
+    AiUsage,
 }
 
 impl StatusItemKind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Widgets,
         Self::Search,
         Self::TaskView,
+        Self::AiUsage,
         Self::Battery,
         Self::Bluetooth,
         Self::Network,
@@ -90,6 +92,7 @@ impl StatusItemKind {
             Self::Search => cfg.search,
             Self::TaskView => cfg.task_view,
             Self::Widgets => cfg.widgets,
+            Self::AiUsage => cfg.ai_usage,
         }
     }
 
@@ -104,6 +107,7 @@ impl StatusItemKind {
             Self::Search => cfg.search = val,
             Self::TaskView => cfg.task_view = val,
             Self::Widgets => cfg.widgets = val,
+            Self::AiUsage => cfg.ai_usage = val,
         }
     }
 
@@ -119,6 +123,7 @@ impl StatusItemKind {
             Self::Search => t.dock_status_search,
             Self::TaskView => t.dock_status_task_view,
             Self::Widgets => t.dock_status_widgets,
+            Self::AiUsage => t.dock_status_ai_usage,
         }
     }
 }
@@ -129,6 +134,9 @@ pub struct StatusSnapshot {
     pub volume: Option<Volume>,
     pub bluetooth_on: bool,
     pub battery: Option<Battery>,
+    pub ai_usage_enabled: bool,
+    pub ai_usage_percent: Option<u8>,
+    pub ai_usage_accent: Option<[u8; 3]>,
 }
 
 impl Default for StatusSnapshot {
@@ -138,6 +146,9 @@ impl Default for StatusSnapshot {
             volume: None,
             bluetooth_on: false,
             battery: None,
+            ai_usage_enabled: true,
+            ai_usage_percent: None,
+            ai_usage_accent: None,
         }
     }
 }
@@ -153,6 +164,7 @@ pub fn items_for_slot(
         .filter(|kind| {
             kind.placement(cfg).dock_position() == Some(pos)
                 && (*kind != StatusItemKind::Battery || snap.battery.is_some())
+                && (*kind != StatusItemKind::AiUsage || snap.ai_usage_enabled)
         })
         .collect()
 }
@@ -470,6 +482,19 @@ fn item_brush(
         StatusItemKind::Search => gfx.glyph_brush(&[(glyph::SEARCH, 1.0)], icon_scale, ink),
         StatusItemKind::TaskView => gfx.glyph_brush(&[(glyph::TASK_VIEW, 1.0)], icon_scale, ink),
         StatusItemKind::Widgets => gfx.glyph_brush(&[(glyph::WIDGETS, 1.0)], icon_scale, ink),
+        StatusItemKind::AiUsage => {
+            let [r, g, b] = snap.ai_usage_accent.unwrap_or([111, 146, 255]);
+            gfx.usage_ring(
+                snap.ai_usage_percent,
+                icon_scale,
+                windows::UI::Color {
+                    A: 255,
+                    R: r,
+                    G: g,
+                    B: b,
+                },
+            )
+        }
     }
 }
 

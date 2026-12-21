@@ -419,6 +419,13 @@
   "dockStatusSearch": "بحث",
   "dockStatusTaskView": "عرض المهام",
   "dockStatusWidgets": "الأدوات المصغّرة",
+  "dockStatusAiUsage": "استخدام الذكاء الاصطناعي",
+  "aiUsageDetailMode": "عرض تفصيلي لاستخدام الذكاء الاصطناعي (رسوم بيانية ووقت الذروة)",
+  "aiUsageDetailModeHint": "يعرض الرسوم البيانية بالساعة وأكثر ساعة استخدامًا والحصة المتبقية والعد التنازلي لإعادة الضبط.",
+  "aiUsageDetailBoth": "كلاهما (Dock والشريط العلوي)",
+  "aiUsageDetailDockOnly": "Dock فقط",
+  "aiUsageDetailMenuBarOnly": "الشريط العلوي فقط",
+  "aiUsageDetailOff": "مضغوط فقط",
   "runAsAdmin": "تشغيل Muelle كمسؤول",
   "runAsAdminHint": "يمنح صلاحيات المسؤول لتعمل اختصارات Alt+Tab وWin+Tab وإجراءات Dock مع التطبيقات المرتفعة مثل إدارة المهام. يطلب موافقة UAC عند التفعيل."
 }

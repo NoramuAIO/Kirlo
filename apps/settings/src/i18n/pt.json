@@ -419,6 +419,13 @@
   "dockStatusSearch": "Pesquisar",
   "dockStatusTaskView": "Visão de Tarefas",
   "dockStatusWidgets": "Widgets",
+  "dockStatusAiUsage": "Uso de IA",
+  "aiUsageDetailMode": "Visualização detalhada de Uso de IA (gráficos e pico)",
+  "aiUsageDetailModeHint": "Exibe gráficos por hora, horário de pico, cota restante e contagem regressiva para renovação no painel de Uso de IA.",
+  "aiUsageDetailBoth": "Ambos (Dock e barra superior)",
+  "aiUsageDetailDockOnly": "Somente no Dock",
+  "aiUsageDetailMenuBarOnly": "Somente na barra superior",
+  "aiUsageDetailOff": "Somente compacto",
   "runAsAdmin": "Executar o Muelle como administrador",
   "runAsAdminHint": "Concede privilégios de administrador para o Alt+Tab, Win+Tab e ações do Dock funcionarem em apps elevados (como o Gerenciador de Tarefas). Solicita UAC ao ativar."
 }

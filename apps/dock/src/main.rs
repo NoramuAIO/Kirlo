@@ -13,6 +13,7 @@
 
 mod accessories;
 mod accessory_widget;
+mod ai_usage_popup;
 mod alt_tab;
 mod app;
 mod appearance;

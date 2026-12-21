@@ -118,6 +118,15 @@ pub(super) fn run_outside(outside: Outside) {
                 app.toggle_accessory_widget(screen, anchor_x, bar_bottom, devices)
             });
         }
+        Outside::ToggleAiUsage {
+            screen,
+            anchor_x,
+            bar_bottom,
+        } => {
+            with_app("uso de IA", |app| {
+                app.toggle_ai_usage_from_menu_bar(screen, anchor_x, bar_bottom)
+            });
+        }
         Outside::StartAppMenu {
             gfx,
             app_id,

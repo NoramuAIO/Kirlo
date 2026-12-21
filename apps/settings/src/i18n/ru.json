@@ -419,6 +419,13 @@
   "dockStatusSearch": "Поиск",
   "dockStatusTaskView": "Представление задач",
   "dockStatusWidgets": "Виджеты",
+  "dockStatusAiUsage": "Использование ИИ",
+  "aiUsageDetailMode": "Подробный вид Использования ИИ (графики и пик)",
+  "aiUsageDetailModeHint": "Показывает почасовые графики, пик активности, остаток квоты и обратный отсчёт до сброса.",
+  "aiUsageDetailBoth": "Везде (Dock и верхняя панель)",
+  "aiUsageDetailDockOnly": "Только в Dock",
+  "aiUsageDetailMenuBarOnly": "Только в верхней панели",
+  "aiUsageDetailOff": "Только компактный",
   "runAsAdmin": "Запускать Muelle от имени администратора",
   "runAsAdminHint": "Даёт права администратора для работы Alt+Tab, Win+Tab и Dock в окнах с повышенными правами (например, Диспетчер задач). При включении запросит UAC."
 }

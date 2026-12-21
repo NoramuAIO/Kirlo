@@ -280,6 +280,7 @@ impl App {
         self.sync_start_menu()?;
         self.sync_control_center()?;
         self.sync_accessory_widget()?;
+        self.sync_ai_usage_popup()?;
         self.sync_alt_tab()?;
         self.sync_task_view()?;
         self.update_menu_bar_app()?;
@@ -487,6 +488,7 @@ impl App {
                 .flatten(),
             right_items,
         };
+        let show_ai_in_bar = self.config.ai_usage && status_loc.ai_usage.is_in_menu_bar();
         if !self.config.menu_bar {
             self.menubar = None;
             if let Some(watch) = &self.media {
@@ -495,7 +497,7 @@ impl App {
         } else if self.menubar.is_none() {
             self.menubar = MenuBar::create(
                 &self.gfx,
-                self.config.ai_usage,
+                show_ai_in_bar,
                 false,
                 self.config.menu_bar_auto_hide,
                 widgets,
@@ -509,7 +511,7 @@ impl App {
                 .set_auto_hide(self.config.menu_bar_auto_hide)
                 .and_then(|()| bar.set_smart_hide(self.config.menu_bar_smart_hide))
                 .and_then(|()| bar.set_keep_windows_below(self.config.menu_bar_keep_windows_below))
-                .and_then(|()| bar.set_usage_enabled(&self.gfx, self.config.ai_usage))
+                .and_then(|()| bar.set_usage_enabled(&self.gfx, show_ai_in_bar))
                 .and_then(|()| {
                     bar.attach_media_watch(
                         &self.gfx,

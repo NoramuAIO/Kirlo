@@ -2,6 +2,7 @@
 //! for Dock-resident status capsules (`MuelleDockStatus`).
 
 use anyhow::Result;
+use chrono::{Datelike, Local, Timelike, Utc};
 use muelle_config::{DockStatusItemsConfig, DockWidgetPosition, StatusItemPlacement};
 use muelle_shell::{
     launcher,
@@ -18,6 +19,7 @@ use super::{
     App, HIDE_DELAY_MS, HIDE_TIMER, MAIN_WINDOW, MenuItem, MenuRequest, MenuTarget, Outside,
 };
 use crate::{
+    ai_usage_popup::{AiUsagePopup, UsagePopupAction},
     control_center::{ControlPage, MediaCardInfo},
     dock_status::{
         EVENT_ENTER, EVENT_LEFT_CLICK, EVENT_RIGHT_CLICK, EVENT_WHEEL, Key, StatusCapsule,
@@ -27,10 +29,12 @@ use crate::{
     menu::Placement,
     menubar::PopupTriggerKind,
     popup_anchor::PopupAnchor,
+    usage::{ActiveProviders, Monitor as UsageMonitor, Provider, Snapshot as UsageSnapshot},
 };
 
 pub(super) const EVENT: u32 = WM_APP + 151;
 pub(super) const STATUS_CHANGED: u32 = WM_APP + 152;
+pub(super) const AI_USAGE_CHANGED: u32 = WM_APP + 153;
 
 const CMD_STATUS_MENU_BAR: u32 = 105;
 const CMD_STATUS_HIDE: u32 = 106;
@@ -46,6 +50,7 @@ pub(super) struct State {
     fallback_audio: Option<AudioWatch>,
     fallback_network: Option<NetworkWatch>,
     fallback_bluetooth: Option<crate::bluetooth::Monitor>,
+    fallback_usage: Option<UsageMonitor>,
     pub(super) last_snap: StatusSnapshot,
 }
 
@@ -115,13 +120,31 @@ impl App {
     }
 
     pub(super) fn sync_fallback_status_watches(&mut self) {
+        let hwnd = self.input.0 as isize;
+        let need_fallback_ai = self.config.ai_usage
+            && self
+                .config
+                .dock_status_items
+                .ai_usage
+                .dock_position()
+                .is_some()
+            && (self.menubar.is_none() || !self.config.dock_status_items.ai_usage.is_in_menu_bar());
+        if need_fallback_ai {
+            if self.dock_status.fallback_usage.is_none() {
+                let mut monitor = UsageMonitor::new(hwnd, AI_USAGE_CHANGED);
+                monitor.refresh(false);
+                self.dock_status.fallback_usage = Some(monitor);
+            }
+        } else {
+            self.dock_status.fallback_usage = None;
+        }
+
         if self.menubar.is_some() || !self.dock_status_needs_telemetry() {
             self.dock_status.fallback_audio = None;
             self.dock_status.fallback_network = None;
             self.dock_status.fallback_bluetooth = None;
             return;
         }
-        let hwnd = self.input.0 as isize;
         if self.dock_status.fallback_audio.is_none() {
             self.dock_status.fallback_audio = AudioWatch::new(hwnd, STATUS_CHANGED);
         }
@@ -134,13 +157,73 @@ impl App {
         }
     }
 
+    pub(super) fn current_ai_usage(&mut self) -> (UsageSnapshot, ActiveProviders, bool) {
+        if let Some(bar) = &self.menubar
+            && let Some(state) = bar.ai_usage_state()
+        {
+            return state;
+        }
+        self.sync_fallback_status_watches();
+        if let Some(monitor) = &mut self.dock_status.fallback_usage {
+            let active = monitor.active_providers();
+            if active.any() {
+                monitor.refresh(false);
+            }
+            (monitor.snapshot(), active, monitor.is_refreshing())
+        } else {
+            (UsageSnapshot::default(), ActiveProviders::default(), false)
+        }
+    }
+
+    fn record_ai_usage_history(&mut self, snap: &UsageSnapshot) {
+        let now_utc = Utc::now();
+        let now_local = Local::now();
+        let hour = now_local.hour() as u8;
+        let weekday = now_local.weekday().num_days_from_monday() as u8;
+        let mut changed = false;
+        for provider in Provider::ALL {
+            if let Some(main) = snap.get(provider).main_window() {
+                changed |= self.ai_usage_history.record_reading(
+                    provider.id(),
+                    main.used_percent,
+                    main.minutes,
+                    main.resets_at.map(|r| r.timestamp()),
+                    now_utc.timestamp(),
+                    hour,
+                    weekday,
+                );
+            }
+        }
+        if changed {
+            let _ = self
+                .ai_usage_history
+                .save(&muelle_config::default_ai_usage_history_path());
+        }
+    }
+
     pub(super) fn dock_status_snapshot(&mut self) -> StatusSnapshot {
+        self.sync_fallback_status_watches();
+        let (ai_snap, ai_active, _) = self.current_ai_usage();
+        let visible_ai = ai_snap.visible_providers(ai_active);
+        let top_ai = Provider::ALL
+            .into_iter()
+            .filter(|&p| visible_ai.has(p))
+            .filter_map(|p| {
+                ai_snap
+                    .get(p)
+                    .main_window()
+                    .map(|w| (w.used_percent, p.accent_rgb()))
+            })
+            .max_by_key(|&(pct, _)| pct);
+
         if let Some(bar) = &self.menubar {
-            let snap = bar.status_snapshot();
+            let mut snap = bar.status_snapshot();
+            snap.ai_usage_enabled = self.config.ai_usage;
+            snap.ai_usage_percent = top_ai.map(|(pct, _)| pct);
+            snap.ai_usage_accent = top_ai.map(|(_, rgb)| rgb);
             self.dock_status.last_snap = snap;
             return snap;
         }
-        self.sync_fallback_status_watches();
         let volume = self
             .dock_status
             .fallback_audio
@@ -158,9 +241,149 @@ impl App {
             volume,
             bluetooth_on,
             battery,
+            ai_usage_enabled: self.config.ai_usage,
+            ai_usage_percent: top_ai.map(|(pct, _)| pct),
+            ai_usage_accent: top_ai.map(|(_, rgb)| rgb),
         };
         self.dock_status.last_snap = snap;
         snap
+    }
+
+    pub(super) fn ai_usage_changed(&mut self) -> Result<()> {
+        let (snap, active, refreshing) = self.current_ai_usage();
+        self.record_ai_usage_history(&snap);
+        self.dock_status.revision = self.dock_status.revision.wrapping_add(1);
+        self.sync_dock_status();
+        if let Some(popup) = &mut self.ai_usage_popup {
+            popup.update_data(
+                &self.gfx,
+                snap,
+                active,
+                refreshing,
+                self.ai_usage_history.clone(),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn sync_ai_usage_from_menu_bar(&mut self) -> Result<()> {
+        if let Some(bar) = &self.menubar
+            && let Some((snap, active, refreshing)) = bar.ai_usage_state()
+        {
+            self.record_ai_usage_history(&snap);
+            if let Some(popup) = &mut self.ai_usage_popup {
+                popup.update_data(
+                    &self.gfx,
+                    snap,
+                    active,
+                    refreshing,
+                    self.ai_usage_history.clone(),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn sync_ai_usage_popup(&mut self) -> Result<()> {
+        if !self.config.ai_usage {
+            self.ai_usage_popup = None;
+            return Ok(());
+        }
+        if let Some(popup) = &mut self.ai_usage_popup {
+            popup.set_look(&self.gfx, crate::appearance::menu_bar())?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn toggle_ai_usage_from_menu_bar(
+        &mut self,
+        screen: RECT,
+        anchor_x: i32,
+        bar_bottom: i32,
+    ) -> Result<()> {
+        let scale = system::monitor_at(POINT {
+            x: anchor_x,
+            y: bar_bottom.saturating_sub(4),
+        })
+        .map_or(1.0, |m| m.scale);
+        let anchor = PopupAnchor::from_menu_bar_point(screen, anchor_x, bar_bottom);
+        self.toggle_ai_usage_popup(
+            anchor,
+            scale,
+            self.config.ai_usage_detail_mode.detailed_for_menu_bar(),
+        )
+    }
+
+    pub(super) fn toggle_ai_usage_popup(
+        &mut self,
+        anchor: PopupAnchor,
+        scale: f32,
+        detailed: bool,
+    ) -> Result<()> {
+        if self.ai_usage_popup.take().is_some() {
+            return Ok(());
+        }
+        if !self.config.ai_usage {
+            return Ok(());
+        }
+        self.dismiss_floating_panels(false);
+        let (snap, active, refreshing) = self.current_ai_usage();
+        self.record_ai_usage_history(&snap);
+        let popup = AiUsagePopup::open(
+            &self.gfx,
+            anchor,
+            scale,
+            crate::appearance::menu_bar(),
+            detailed,
+            snap,
+            active,
+            refreshing,
+            self.ai_usage_history.clone(),
+        )?;
+        self.ai_usage_popup = Some(popup);
+        Ok(())
+    }
+
+    pub(super) fn ai_usage_popup_event(&mut self, hwnd: HWND, local_pt: POINT) -> Result<()> {
+        let action = if let Some(popup) = &mut self.ai_usage_popup
+            && popup.hwnd() == hwnd
+        {
+            popup.handle_click(&self.gfx, local_pt)?
+        } else {
+            return Ok(());
+        };
+        if matches!(action, Some(UsagePopupAction::Refresh)) {
+            if let Some(bar) = &mut self.menubar
+                && self.config.dock_status_items.ai_usage.is_in_menu_bar()
+            {
+                bar.refresh_ai_usage(true);
+            } else {
+                self.sync_fallback_status_watches();
+                if let Some(monitor) = &mut self.dock_status.fallback_usage {
+                    monitor.refresh(true);
+                }
+            }
+            let (snap, active, refreshing) = self.current_ai_usage();
+            if let Some(popup) = &mut self.ai_usage_popup {
+                popup.update_data(
+                    &self.gfx,
+                    snap,
+                    active,
+                    refreshing,
+                    self.ai_usage_history.clone(),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn ai_usage_popup_wheel(&mut self, hwnd: HWND, delta: i16) -> Result<()> {
+        if let Some(popup) = &mut self.ai_usage_popup
+            && popup.hwnd() == hwnd
+        {
+            popup.scroll(delta)?;
+        }
+        Ok(())
     }
 
     pub(super) fn control_center_fallback_state(
@@ -238,6 +461,7 @@ impl App {
                     StatusItemKind::Search => Some(PopupTriggerKind::Search),
                     StatusItemKind::TaskView => Some(PopupTriggerKind::TaskView),
                     StatusItemKind::Notifications => Some(PopupTriggerKind::NotificationCenter),
+                    StatusItemKind::AiUsage => Some(PopupTriggerKind::AiUsage),
                     StatusItemKind::ControlCenter
                     | StatusItemKind::Sound
                     | StatusItemKind::Network
@@ -510,6 +734,14 @@ impl App {
                     } else {
                         launcher::open_power_settings();
                     }
+                    return Ok(None);
+                }
+                StatusItemKind::AiUsage => {
+                    self.toggle_ai_usage_popup(
+                        anchor,
+                        scale,
+                        self.config.ai_usage_detail_mode.detailed_for_dock(),
+                    )?;
                     return Ok(None);
                 }
             }

@@ -419,6 +419,13 @@
   "dockStatusSearch": "खोज",
   "dockStatusTaskView": "कार्य दृश्य",
   "dockStatusWidgets": "विजेट्स",
+  "dockStatusAiUsage": "AI उपयोग",
+  "aiUsageDetailMode": "विस्तृत AI उपयोग दृश्य (चार्ट और चरम समय)",
+  "aiUsageDetailModeHint": "AI उपयोग पैनल में घंटेवार चार्ट, सबसे अधिक उपयोग का समय, शेष कोटा और रीसेट उलटी गिनती दिखाता है।",
+  "aiUsageDetailBoth": "दोनों (डॉक और शीर्ष बार)",
+  "aiUsageDetailDockOnly": "केवल डॉक में",
+  "aiUsageDetailMenuBarOnly": "केवल शीर्ष बार में",
+  "aiUsageDetailOff": "केवल संक्षिप्त",
   "runAsAdmin": "Muelle को व्यवस्थापक के रूप में चलाएँ",
   "runAsAdminHint": "Task Manager जैसे एलिवेटेड ऐप्स में Alt+Tab, Win+Tab और Dock संचालन के लिए व्यवस्थापक अधिकार देता है। चालू करने पर एक बार UAC पुष्टि माँगता है।"
 }

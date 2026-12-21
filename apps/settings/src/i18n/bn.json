@@ -419,6 +419,13 @@
   "dockStatusSearch": "অনুসন্ধান",
   "dockStatusTaskView": "টাস্ক ভিউ",
   "dockStatusWidgets": "উইজেট",
+  "dockStatusAiUsage": "AI ব্যবহার",
+  "aiUsageDetailMode": "বিস্তারিত AI ব্যবহার দৃশ্য (চার্ট ও সর্বোচ্চ সময়)",
+  "aiUsageDetailModeHint": "AI ব্যবহার প্যানেলে ঘণ্টাভিত্তিক চার্ট, সবচেয়ে বেশি ব্যবহারের সময়, বাকি কোটা এবং রিসেট কাউন্টডাউন দেখায়।",
+  "aiUsageDetailBoth": "উভয়েই (ডক ও উপরের বার)",
+  "aiUsageDetailDockOnly": "শুধু ডকে",
+  "aiUsageDetailMenuBarOnly": "শুধু উপরের বারে",
+  "aiUsageDetailOff": "শুধু সংক্ষিপ্ত",
   "runAsAdmin": "Muelle প্রশাসক হিসেবে চালান",
   "runAsAdminHint": "Task Manager-এর মতো এলিভেটেড অ্যাপে Alt+Tab, Win+Tab এবং Dock কাজ করার জন্য অ্যাডমিন অনুমতি দেয়। চালু করলে UAC সম্মতি চাইবে।"
 }

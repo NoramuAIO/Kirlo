@@ -231,6 +231,15 @@ impl Gfx {
 
     /// Creates a `width` × `height` pixel surface, draws on it, and returns it
     /// as a brush for a visual.
+    pub(crate) fn draw_custom(
+        &self,
+        width: u32,
+        height: u32,
+        paint: impl FnOnce(&ID2D1DeviceContext) -> Result<()>,
+    ) -> Result<CompositionSurfaceBrush> {
+        self.draw(width, height, paint)
+    }
+
     fn draw(
         &self,
         width: u32,

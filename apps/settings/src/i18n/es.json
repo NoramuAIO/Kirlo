@@ -419,6 +419,13 @@
   "dockStatusSearch": "Buscar",
   "dockStatusTaskView": "Vista de tareas",
   "dockStatusWidgets": "Widgets",
+  "dockStatusAiUsage": "Uso de IA",
+  "aiUsageDetailMode": "Vista detallada de Uso de IA (gráficos y hora pico)",
+  "aiUsageDetailModeHint": "Muestra gráficos por hora, hora de mayor uso, cuota restante y cuenta regresiva de reinicio en el panel de Uso de IA.",
+  "aiUsageDetailBoth": "Ambos (Dock y barra superior)",
+  "aiUsageDetailDockOnly": "Solo en el Dock",
+  "aiUsageDetailMenuBarOnly": "Solo en la barra superior",
+  "aiUsageDetailOff": "Solo compacto",
   "runAsAdmin": "Ejecutar Muelle como administrador",
   "runAsAdminHint": "Otorga permisos de administrador para gestionar apps elevadas (como el Administrador de tareas) en Alt+Tab, Win+Tab y el Dock. Solicitará UAC al activarse."
 }

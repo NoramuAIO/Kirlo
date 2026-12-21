@@ -139,6 +139,13 @@ copia la sección de la versión que se publica a la release de GitHub.
   `HighestAvailable` autostart task, UIPI message filters, `WM_DROPFILES` drop
   fallback, and de-elevated child app launching, while removing the stray
   `DockDetailedConfig.rightItems` TypeScript schema field.
+- Added AI Usage placement on the Dock (`dockStatusItems.aiUsage`, hiding it
+  from the top Menu Bar when moved to the Dock), persistent AI quota history
+  tracking (`ai-usage-history.json`), a Direct2D charted Detailed AI Usage
+  Dashboard popup (`AiUsagePopup`) featuring 24-hour activity bar charts, trend
+  curves, peak usage hour/day, remaining quota %, reset countdowns, and window
+  pacing indicators, plus `aiUsageDetailMode` (`both`, `dockOnly`,
+  `menuBarOnly`, `off`) in Settings.
 
 ### Español
 
@@ -268,6 +275,12 @@ copia la sección de la versión que se publica a la release de GitHub.
   inicio `HighestAvailable`, filtros UIPI, respaldo `WM_DROPFILES` y lanzamiento
   deselevado de apps, limpiando además el campo sobrante `rightItems` del
   esquema TypeScript del Dock.
+- Añadido Uso de IA reubicable en el Dock (`dockStatusItems.aiUsage`,
+  ocultándolo de la barra superior al moverlo al Dock), historial persistente
+  (`ai-usage-history.json`), panel emergente detallado con gráficos Direct2D
+  (`AiUsagePopup`: actividad por hora, tendencia, hora pico, cuota restante,
+  cuenta regresiva de reinicio y ritmo de consumo) y el ajuste
+  `aiUsageDetailMode` (`both`, `dockOnly`, `menuBarOnly`, `off`) en Ajustes.
 
 ## [0.1.31]
 
