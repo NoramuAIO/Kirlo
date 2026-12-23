@@ -143,6 +143,39 @@ pub(super) fn active_attention_window(windows: &[TrackedWindow], foreground: isi
     }
 }
 
+/// Computes the Dock-local `[from, to]` rim segment where the mascot stands
+/// and walks: strictly inside the straight glass top rim (past rounded corners)
+/// and over the app-icon slots so it never overlaps in-dock Weather, Clock, or
+/// Status capsules when the icon strip has enough room.
+pub(super) fn dock_mascot_span(
+    dock_width: f32,
+    dock_height: f32,
+    icon_size: f32,
+    scale: f32,
+    corner_radius_px: f32,
+    slots: &[muelle_core::layout::Slot],
+) -> (f32, f32) {
+    let corner_inset = (corner_radius_px * scale)
+        .min(dock_height * 0.35)
+        .max(scale * 8.0)
+        .min(dock_width * 0.25);
+    let glass_left = corner_inset;
+    let glass_right = (dock_width - corner_inset).max(glass_left);
+    let min_icon_span = (icon_size * 2.2).max(64.0 * scale);
+    if let (Some(first), Some(last)) = (slots.first(), slots.last()) {
+        let slot_left = first.rect.x.max(glass_left);
+        let slot_right = (last.rect.x + last.rect.width).min(glass_right);
+        if slot_right - slot_left >= min_icon_span {
+            return (slot_left, slot_right);
+        }
+    }
+    if glass_right - glass_left >= (48.0 * scale) {
+        (glass_left, glass_right)
+    } else {
+        (0.0, dock_width)
+    }
+}
+
 pub(super) fn power_act(
     before: Option<(Option<bool>, bool)>,
     now: (Option<bool>, bool),
@@ -211,6 +244,11 @@ impl App {
         if let Some(place) = self.dock_edge() {
             self.perform(mascot::Act::Greeting, place);
         }
+        // If reduced motion skipped the animated preview, still refresh the
+        // always-visible companion immediately with the newly picked character.
+        if self.mascot.is_none() {
+            self.sync_companion();
+        }
     }
 
     /// The mascot plays `act` (see `mascot`), unless it is out already, it is
@@ -222,7 +260,21 @@ impl App {
         self.suspend_companion();
         let scale = self.stage.as_ref().map_or(1.0, |stage| stage.scale);
         let character = self.config.mascot_character;
-        let Some(mascot) = mascot::Mascot::play(&self.gfx, character, act, place, scale) else {
+        let owner = match place {
+            mascot::Place::Along { .. } => Some(self.input),
+            mascot::Place::Under { .. } | mascot::Place::Bar { .. } => {
+                self.menubar.as_ref().map(|bar| bar.window())
+            }
+        };
+        let Some(mascot) = mascot::Mascot::play(
+            &self.gfx,
+            character,
+            act,
+            place,
+            scale,
+            owner,
+            self.config.mascot_exclude_from_capture,
+        ) else {
             self.sync_companion();
             return;
         };
@@ -246,6 +298,7 @@ impl App {
                 self.stop_mascot();
             }
         }
+        self.raise_mascot();
         if self.mascot.is_some() && act == mascot::Act::Charging {
             self.charging_shown = Some(Instant::now());
         }
@@ -268,13 +321,20 @@ impl App {
         }
     }
 
-    /// The dock's inner rim, for the crab to walk on. An auto-hidden
-    /// dock comes up for the act and goes down after it, as the macOS Dock
-    /// does when something asks for attention.
+    /// The dock's inner straight rim over the app-icon strip, keeping the
+    /// mascot's feet firmly on the Dock glass (never dangling past rounded
+    /// corners) and clear of in-dock Weather, Clock, and Status capsules.
     pub(super) fn dock_edge(&self) -> Option<mascot::Place> {
         let stage = self.stage.as_ref()?;
-        let margin = stage.icon / 2.0;
-        self.rim(-margin, stage.layout.width + margin)
+        let (from, to) = dock_mascot_span(
+            stage.layout.width,
+            stage.layout.height,
+            stage.icon,
+            stage.scale,
+            self.detailed.dock.corner_radius_px,
+            &stage.layout.slots,
+        );
+        self.rim(from, to)
     }
 
     /// The rim over the icon `id`, for an act on it (the recycle bin).
@@ -571,7 +631,8 @@ impl App {
     /// may open none (Rainmeter shows its window only from its tray icon,
     /// issue #59): it bounces twice, not until the limit, as if it hung.
     pub(super) fn start_bounce(&mut self, id: String, until: Option<f32>) {
-        if until.is_none() && !self.config.bounce_on_open {
+        let launching = until.is_none();
+        if launching && !self.config.bounce_on_open {
             return;
         }
         if self.bounces.contains_key(&id) {
@@ -583,6 +644,7 @@ impl App {
         self.bounces.entry(id).or_insert(Bounce {
             start: Instant::now(),
             until,
+            launching,
         });
         self.last_frame = Instant::now();
     }
@@ -977,5 +1039,32 @@ mod mascot_power_tests {
         ] {
             assert_eq!(power_act(Some((before, false)), (now, false), true), None);
         }
+    }
+
+    #[test]
+    fn dock_mascot_span_stays_inside_rounded_rim_and_clear_of_dock_widgets() {
+        use muelle_core::layout::{ItemKind, Rect, Slot};
+        let slot = |x: f32| Slot {
+            kind: ItemKind::Icon,
+            rect: Rect {
+                x,
+                y: 8.0,
+                width: 48.0,
+                height: 48.0,
+            },
+        };
+        // Dock with Weather + Clock reserved on the right (total width 1100, icons end at 760).
+        let slots = vec![slot(12.0), slot(70.0), slot(712.0)];
+        let (from, to) = super::dock_mascot_span(1100.0, 64.0, 48.0, 1.0, 18.0, &slots);
+        assert!(
+            from >= 18.0,
+            "must stay past left rounded corner, got {from}"
+        );
+        assert_eq!(to, 760.0, "must end before in-dock Weather/Clock widgets");
+
+        // Tiny dock with one icon falls back to full inner straight rim.
+        let tiny = vec![slot(12.0)];
+        let (t_from, t_to) = super::dock_mascot_span(160.0, 64.0, 48.0, 1.0, 18.0, &tiny);
+        assert_eq!((t_from, t_to), (18.0, 142.0));
     }
 }

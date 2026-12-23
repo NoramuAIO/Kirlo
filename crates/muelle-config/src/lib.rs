@@ -71,6 +71,12 @@ pub struct Config {
     /// installations and Reset use Config::default(), which enables this mode.
     #[serde(default)]
     pub smart_hide: bool,
+    /// When Always visible is selected, reserve a screen work-area strip so
+    /// maximized windows end above/beside the Dock instead of filling the full
+    /// screen behind the floating Dock. Off by default so maximized windows use
+    /// the entire screen without an empty wallpaper strip along the Dock edge.
+    #[serde(default)]
+    pub dock_reserve_space: bool,
     /// Icon side at rest, in logical pixels.
     pub icon_size: u32,
     pub magnification: bool,
@@ -139,11 +145,23 @@ pub struct Config {
     pub menu_bar_smart_hide: bool,
     /// Show supported AI providers' plan usage in the menu bar.
     pub ai_usage: bool,
-    /// Where to render the detailed AI Usage dashboard (charts, peak hour, remaining quota).
+    /// Visual detail level of AI Usage opened from the Menu Bar (`detailed` charts or `simple`).
+    pub ai_usage_menu_bar_style: AiUsageStyle,
+    /// Show AI Usage indicator independently on the Dock.
+    pub ai_usage_dock: bool,
+    /// Where on the Dock or monitor corners the Dock AI Usage indicator sits.
+    pub ai_usage_dock_position: DockWidgetPosition,
+    /// Visual detail level of AI Usage opened from the Dock (`detailed` charts or `simple`).
+    pub ai_usage_dock_style: AiUsageStyle,
+    /// Legacy detail mode field kept for backwards-compatible config migration.
     pub ai_usage_detail_mode: AiUsageDetailMode,
     /// Show what is playing (title, controls) in the menu bar. With this and
     /// `ai_usage` off there is no island at all (issue #28).
     pub menu_bar_music: bool,
+    /// Show a real-time 4-bar audio visualizer next to playing music in the island.
+    pub music_visualizer: bool,
+    /// Allow dropping files onto the Menu Bar / Island to hold them temporarily.
+    pub menu_bar_shelf: bool,
     /// Visual style and placement of the music and AI usage island in the menu bar.
     pub menu_bar_island_style: IslandStyle,
     /// Expand the music or AI usage island automatically on pointer hover.
@@ -182,8 +200,12 @@ pub struct Config {
     pub start_menu_hidden_categories: Vec<String>,
     /// Attempt launching direct app uninstallers from Start context menu without opening Settings when possible.
     pub start_menu_direct_uninstall: bool,
-    /// Keep the Start menu Pinned section at compact 1-row height and scroll vertically.
+    /// Keep the Start menu Pinned section scrollable when exceeding `start_menu_pinned_rows`.
     pub start_menu_pinned_scroll: bool,
+    /// Maximum visible rows of Start Menu pinned apps at once (`1..=4`, bounded dynamically by window height).
+    pub start_menu_pinned_rows: u8,
+    /// Show Start Menu Pinned section above Categories/All Apps (`true`) or below (`false`).
+    pub start_menu_pinned_top: bool,
     /// Maximum apps displayed in Start Pinned (`0` shows all).
     pub start_menu_pinned_max: u32,
     /// Start-specific pinned app IDs (`None` mirrors Dock pins until explicitly customized).
@@ -225,8 +247,22 @@ pub struct Config {
     pub accessory_battery: bool,
     /// Weather card; enabled by default.
     pub weather: bool,
+    /// Visual style of the Dock Weather card (`sky`, `glass`, or `compact`).
+    pub weather_style: WeatherStyle,
     /// Placement of the Weather card on the Dock or monitor edge corners.
     pub weather_position: DockWidgetPosition,
+    /// Subtle animated glass shimmer highlight across the Dock surface.
+    pub dock_shimmer: bool,
+    /// Insert a vertical separator between pinned Dock apps and running unpinned apps.
+    pub separate_pinned: bool,
+    /// Optional uniform icon tile style on the Dock (`native`, `squircleLight`, `squircleDark`, `tinted`).
+    pub icon_style: IconStyle,
+    /// Icon style for File Explorer in the Dock (`windows` or `finder`).
+    pub explorer_icon: ExplorerIcon,
+    /// Restore Windows' bottom-right corner strip that toggles Show Desktop on click.
+    pub show_desktop_corner: bool,
+    /// Exclude the mascot overlay from screenshots and screen recordings (`WDA_EXCLUDEFROMCAPTURE`).
+    pub mascot_exclude_from_capture: bool,
     /// Show digital clock & date capsule on the Dock; enabled by default.
     pub dock_clock: bool,
     /// Placement of the Clock capsule on the Dock or monitor edge corners.
@@ -749,6 +785,50 @@ impl WeatherLocation {
 }
 
 pub const START_MENU_PINNED_MAX_RANGE: (u32, u32) = (0, 42);
+pub const START_MENU_PINNED_ROWS_RANGE: (u8, u8) = (1, 4);
+
+/// Visual detail level for an AI Usage surface (Menu Bar or Dock).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AiUsageStyle {
+    Simple,
+    #[default]
+    #[serde(other)]
+    Detailed,
+}
+
+/// Visual presentation style of the Dock Weather widget.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WeatherStyle {
+    Glass,
+    Compact,
+    #[default]
+    #[serde(other)]
+    Sky,
+}
+
+/// Uniform icon tile style applied to Dock icons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IconStyle {
+    SquircleLight,
+    SquircleDark,
+    Tinted,
+    #[default]
+    #[serde(other)]
+    Native,
+}
+
+/// Visual icon choice for File Explorer on the Dock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExplorerIcon {
+    Finder,
+    #[default]
+    #[serde(other)]
+    Windows,
+}
 
 fn sanitize_pinned_max(value: u32) -> u32 {
     if value == 0 {
@@ -830,6 +910,14 @@ impl Config {
         self.auto_hide || self.smart_hide
     }
 
+    /// Whether the Dock reserves a dedicated work-area strip along its edge so
+    /// maximized windows stop before it. True only when Always visible is active
+    /// AND the user opted into reserving screen space.
+    #[must_use]
+    pub fn reserves_dock_space(&self) -> bool {
+        !self.hides_automatically() && self.dock_reserve_space
+    }
+
     /// Brings out-of-range values (a hand-edited file) back into range.
     #[must_use]
     pub fn sanitized(mut self) -> Self {
@@ -872,6 +960,10 @@ impl Config {
             )
         };
         self.start_menu_pinned_max = sanitize_pinned_max(self.start_menu_pinned_max);
+        self.start_menu_pinned_rows = self.start_menu_pinned_rows.clamp(
+            START_MENU_PINNED_ROWS_RANGE.0,
+            START_MENU_PINNED_ROWS_RANGE.1,
+        );
         self.start_menu_custom_categories =
             sanitize_custom_categories(self.start_menu_custom_categories);
         self.start_menu_hidden_categories =
@@ -906,6 +998,7 @@ impl Default for Config {
             taskbar_pins: None,
             auto_hide: false,
             smart_hide: true,
+            dock_reserve_space: false,
             icon_size: 48,
             dock_monitor: None,
             dock_edge_gap: 8,
@@ -938,8 +1031,14 @@ impl Default for Config {
             menu_bar_auto_hide: false,
             menu_bar_smart_hide: false,
             ai_usage: true,
+            ai_usage_menu_bar_style: AiUsageStyle::Detailed,
+            ai_usage_dock: false,
+            ai_usage_dock_position: DockWidgetPosition::DockRight,
+            ai_usage_dock_style: AiUsageStyle::Detailed,
             ai_usage_detail_mode: AiUsageDetailMode::default(),
             menu_bar_music: true,
+            music_visualizer: true,
+            menu_bar_shelf: true,
             menu_bar_island_style: IslandStyle::Notch,
             menu_bar_island_hover_expand: false,
             menu_bar_notifications: false,
@@ -963,6 +1062,8 @@ impl Default for Config {
             start_menu_hidden_categories: Vec::new(),
             start_menu_direct_uninstall: false,
             start_menu_pinned_scroll: true,
+            start_menu_pinned_rows: 2,
+            start_menu_pinned_top: true,
             start_menu_pinned_max: 0,
             start_menu_pinned: None,
             start_menu_context_menu: StartContextMenuConfig::default(),
@@ -986,7 +1087,14 @@ impl Default for Config {
             menu_bar_clock_target: None,
             accessory_battery: false,
             weather: true,
+            weather_style: WeatherStyle::Sky,
             weather_position: DockWidgetPosition::DockRight,
+            dock_shimmer: true,
+            separate_pinned: false,
+            icon_style: IconStyle::Native,
+            explorer_icon: ExplorerIcon::Windows,
+            show_desktop_corner: true,
+            mascot_exclude_from_capture: true,
             dock_clock: true,
             dock_clock_position: DockWidgetPosition::DockRight,
             weather_temperature_unit: WeatherTemperatureUnit::Celsius,
@@ -1011,19 +1119,33 @@ impl Default for Config {
     }
 }
 
-/// Moves the settings folder from before the app was renamed to Muelle.
+/// Moves legacy settings folders (`Muelle` / `WinDock`) into `Kirlo` on first launch.
 pub fn migrate_legacy_folder() {
     let roaming = PathBuf::from(env::var_os("APPDATA").unwrap_or_default());
-    let (old, new) = (roaming.join("WinDock"), roaming.join("Muelle"));
-    if old.is_dir() && !new.exists() {
-        let _ = fs::rename(old, new);
+    let target = roaming.join("Kirlo");
+    if !target.exists() {
+        let old_muelle = roaming.join("Muelle");
+        let old_windock = roaming.join("WinDock");
+        if old_muelle.is_dir() {
+            let _ = fs::rename(&old_muelle, &target);
+        } else if old_windock.is_dir() {
+            let _ = fs::rename(&old_windock, &target);
+        }
+    }
+    let local = PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default());
+    let local_target = local.join("Kirlo");
+    if !local_target.exists() {
+        let old_local = local.join("Muelle");
+        if old_local.is_dir() {
+            let _ = fs::rename(&old_local, &local_target);
+        }
     }
 }
 
 #[must_use]
 pub fn default_path() -> PathBuf {
     PathBuf::from(env::var_os("APPDATA").unwrap_or_default())
-        .join("Muelle")
+        .join("Kirlo")
         .join("config.json")
 }
 
@@ -2264,6 +2386,41 @@ mod tests {
         assert!(roundtrip.run_as_admin);
 
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn dock_reserve_space_defaults_off_and_only_applies_to_always_visible()
+    -> Result<(), serde_json::Error> {
+        let default = Config::default();
+        assert!(!default.dock_reserve_space);
+        assert!(!default.reserves_dock_space());
+
+        let always_floating = Config {
+            auto_hide: false,
+            smart_hide: false,
+            dock_reserve_space: false,
+            ..Config::default()
+        };
+        assert!(!always_floating.reserves_dock_space());
+
+        let always_reserving = Config {
+            dock_reserve_space: true,
+            ..always_floating.clone()
+        };
+        assert!(always_reserving.reserves_dock_space());
+
+        let auto_even_if_true = Config {
+            auto_hide: true,
+            dock_reserve_space: true,
+            ..always_floating
+        };
+        assert!(!auto_even_if_true.reserves_dock_space());
+
+        let parsed: Config = serde_json::from_str(r#"{"dockReserveSpace":true}"#)?;
+        assert!(parsed.dock_reserve_space);
+        let roundtrip: Config = serde_json::from_str(&serde_json::to_string(&always_reserving)?)?;
+        assert!(roundtrip.dock_reserve_space);
         Ok(())
     }
 }

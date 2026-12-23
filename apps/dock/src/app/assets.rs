@@ -21,11 +21,13 @@ impl App {
         edge: DockEdge,
     ) {
         let light = look.light;
-        if self.assets_for != Some((scale, look, wanted, edge)) {
+        let icon_style = self.config.icon_style;
+        let explorer_icon = self.config.explorer_icon;
+        if self.assets_for != Some((scale, look, wanted, edge, icon_style, explorer_icon)) {
             self.assets.clear();
             self.remove_label = None;
             self.placeholder = None;
-            self.assets_for = Some((scale, look, wanted, edge));
+            self.assets_for = Some((scale, look, wanted, edge, icon_style, explorer_icon));
         }
         if self.remove_label.is_none() {
             self.remove_label = self.gfx.label_brush(text().remove, scale, light, edge).ok();
@@ -151,15 +153,20 @@ impl App {
                 continue;
             }
             // A missing icon should not prevent the rest of the dock from rendering.
-            let icon = visual
-                .and_then(|visual| {
-                    let image = visual.unbadged.as_ref().unwrap_or(&visual.icon);
-                    let side = wanted.min(image.width);
-                    self.gfx
-                        .icon_brush(image, side)
-                        .inspect_err(|error| eprintln!("muelle: icono de `{id}`: {error:#}"))
-                        .ok()
-                })
+            let is_explorer = id.eq_ignore_ascii_case(&explorer_id());
+            let icon =
+                if is_explorer && matches!(explorer_icon, muelle_config::ExplorerIcon::Finder) {
+                    self.gfx.finder_brush(wanted).ok()
+                } else {
+                    visual.and_then(|visual| {
+                        let image = visual.unbadged.as_ref().unwrap_or(&visual.icon);
+                        let side = wanted.min(image.width);
+                        self.gfx
+                            .styled_icon_brush(image, side, icon_style)
+                            .inspect_err(|error| eprintln!("kirlo: icono de `{id}`: {error:#}"))
+                            .ok()
+                    })
+                }
                 .or_else(|| self.placeholder.clone());
             let name = visual.map_or_else(|| fallback_name(id), |visual| visual.name.clone());
             let label = self

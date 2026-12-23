@@ -10,7 +10,7 @@ use muelle_config::StartMenuLayout as ConfigLayout;
 use muelle_core::layout::Rect;
 use muelle_shell::icons::IconImage;
 use windows::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, RECT},
     UI::Input::KeyboardAndMouse::{
         VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP,
     },
@@ -29,22 +29,78 @@ impl App {
         if self.start_menu.take().is_some() {
             return self.hide_if_unused();
         }
-        let Some((screen, edge, top_inset, scale, dock_rect)) = self.stage.as_ref().map(|stage| {
-            (
-                stage.key.screen,
-                stage.frame.edge,
-                stage.key.top_inset,
-                stage.scale,
-                stage.screen_rect(Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: stage.layout.width,
-                    height: stage.layout.height,
-                }),
-            )
-        }) else {
+        let dock_visible = self.dock_is_shown();
+        let Some((screen, edge, scale, dock_rect)) = self
+            .stage
+            .as_ref()
+            .map(|stage| {
+                let screen = stage.key.screen;
+                let edge = stage.frame.edge;
+                let rect = if dock_visible {
+                    stage.screen_rect(Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: stage.layout.width,
+                        height: stage.layout.height,
+                    })
+                } else {
+                    // Dock is hidden or fullscreen: anchor Start flush to the screen edge
+                    // instead of floating over a phantom Dock gap.
+                    match edge {
+                        muelle_core::frame::DockEdge::Bottom => RECT {
+                            left: screen.left,
+                            top: screen.bottom,
+                            right: screen.right,
+                            bottom: screen.bottom,
+                        },
+                        muelle_core::frame::DockEdge::Left => RECT {
+                            left: screen.left,
+                            top: screen.top,
+                            right: screen.left,
+                            bottom: screen.bottom,
+                        },
+                        muelle_core::frame::DockEdge::Right => RECT {
+                            left: screen.right,
+                            top: screen.top,
+                            right: screen.right,
+                            bottom: screen.bottom,
+                        },
+                    }
+                };
+                (screen, edge, stage.scale, rect)
+            })
+            .or_else(|| {
+                let mon = self
+                    .dock_monitor()
+                    .or_else(muelle_shell::system::primary_monitor)?;
+                let edge = self.position();
+                let screen = mon.screen;
+                let rect = match edge {
+                    muelle_core::frame::DockEdge::Bottom => RECT {
+                        left: screen.left,
+                        top: screen.bottom,
+                        right: screen.right,
+                        bottom: screen.bottom,
+                    },
+                    muelle_core::frame::DockEdge::Left => RECT {
+                        left: screen.left,
+                        top: screen.top,
+                        right: screen.left,
+                        bottom: screen.bottom,
+                    },
+                    muelle_core::frame::DockEdge::Right => RECT {
+                        left: screen.right,
+                        top: screen.top,
+                        right: screen.right,
+                        bottom: screen.bottom,
+                    },
+                };
+                Some((screen, edge, mon.scale, rect))
+            })
+        else {
             return Ok(());
         };
+        let top_inset = self.menu_bar_shown_inset(screen);
         self.dismiss_floating_panels(true);
 
         let pinned = self.start_pinned_ids();
@@ -69,9 +125,13 @@ impl App {
             usage_scores,
             pinned_boost,
         )?;
+        let stale = self
+            .start_apps_loaded_at
+            .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30));
+        if stale {
+            crate::start_menu::spawn_apps_loader(menu.hwnd());
+        }
         self.start_menu = Some(menu);
-        // Bring a smart-hidden or auto-hidden Dock into view cleanly under Start.
-        self.hide_if_unused()?;
         self.render()
     }
 
@@ -133,13 +193,64 @@ impl App {
         Ok(())
     }
 
+    pub(super) fn on_start_apps_fs_changed(&mut self) -> Result<()> {
+        // Start Menu shortcuts were added, updated, or removed on disk:
+        // invalidate cached icons so upgraded logos reload immediately and
+        // re-enumerate installed apps in the background.
+        self.icons.invalidate_all();
+        self.start_icons.clear();
+        self.start_icons_loading.clear();
+        let popup_hwnd = self
+            .start_menu
+            .as_ref()
+            .map_or(HWND::default(), StartMenu::hwnd);
+        crate::start_menu::spawn_apps_loader(popup_hwnd);
+        self.refresh()
+    }
+
     pub(super) fn start_menu_apps_ready(&mut self, hwnd: HWND, ptr: isize) -> Result<()> {
         let apps = crate::start_menu::take_loaded_apps(ptr);
-        self.start_apps = Some(apps.clone());
-        if let Some(menu) = &mut self.start_menu
-            && (hwnd.0.is_null() || menu.hwnd() == hwnd)
-        {
-            menu.set_catalog(&self.gfx, apps)?;
+        let previous = self.start_apps.replace(apps.clone());
+        self.start_apps_loaded_at = Some(std::time::Instant::now());
+
+        if let Some(old_apps) = previous {
+            let new_ids: std::collections::HashSet<String> =
+                apps.iter().map(|a| a.id.to_ascii_lowercase()).collect();
+            let old_ids: std::collections::HashSet<String> =
+                old_apps.iter().map(|a| a.id.to_ascii_lowercase()).collect();
+            for old in &old_apps {
+                if !new_ids.contains(&old.id.to_ascii_lowercase()) {
+                    self.start_icons.remove(&old.id);
+                    self.start_icons_loading.remove(&old.id);
+                    self.icons.invalidate(&old.id);
+                    self.assets.remove(&old.id);
+                }
+            }
+            for new_app in &apps {
+                if !old_ids.contains(&new_app.id.to_ascii_lowercase()) {
+                    self.start_icons.remove(&new_app.id);
+                    self.start_icons_loading.remove(&new_app.id);
+                    self.icons.invalidate(&new_app.id);
+                }
+            }
+        }
+
+        if self.prune_missing_apps() {
+            super::preferences::save_settings(&self.roster, &self.config);
+            let _ = self.refresh();
+        }
+
+        let target_menu = self
+            .start_menu
+            .as_ref()
+            .is_some_and(|menu| hwnd.0.is_null() || menu.hwnd() == hwnd);
+        if target_menu {
+            let pins = self.start_pinned_ids();
+            let names = self.start_pinned_names(&pins);
+            if let Some(menu) = &mut self.start_menu {
+                menu.set_pinned_ids(&self.gfx, pins, names)?;
+                menu.set_catalog(&self.gfx, apps)?;
+            }
         } else if self.config.start_menu_custom {
             self.preload_missing_start_icons();
         }
@@ -182,10 +293,19 @@ impl App {
                 }
             }
             DecodedEvent::Key(vk) => {
+                use windows::Win32::UI::Input::KeyboardAndMouse::VK_DELETE;
                 if vk == VK_ESCAPE.0 {
                     self.start_menu = None;
                     self.hide_if_unused()?;
-                } else if vk == VK_BACK.0 {
+                } else if vk == crate::start_menu::KEY_SELECT_ALL {
+                    if let Some(menu) = &mut self.start_menu {
+                        menu.select_all_query(&self.gfx)?;
+                    }
+                } else if vk == crate::start_menu::KEY_CLEAR_ALL {
+                    if let Some(menu) = &mut self.start_menu {
+                        menu.clear_search(&self.gfx)?;
+                    }
+                } else if vk == VK_BACK.0 || vk == VK_DELETE.0 {
                     if let Some(menu) = &mut self.start_menu {
                         menu.backspace(&self.gfx)?;
                     }
@@ -306,6 +426,11 @@ impl App {
                             menu.open_category(&self.gfx, key)?;
                         }
                     }
+                    StartAction::OpenAccount => {
+                        self.start_menu = None;
+                        self.hide_if_unused()?;
+                        return Ok(Some(Outside::Open("ms-settings:yourinfo".to_owned())));
+                    }
                     StartAction::OpenSettings => {
                         self.start_menu = None;
                         self.hide_if_unused()?;
@@ -389,7 +514,21 @@ impl App {
                         menu.category_widget = None;
                         menu.focus_from_widget();
                     }
-                } else if vk == VK_BACK.0 {
+                } else if vk == crate::start_menu::KEY_SELECT_ALL {
+                    if let Some(menu) = &mut self.start_menu
+                        && let Some(widget) = &mut menu.category_widget
+                    {
+                        widget.select_all_query(&self.gfx)?;
+                    }
+                } else if vk == crate::start_menu::KEY_CLEAR_ALL {
+                    if let Some(menu) = &mut self.start_menu
+                        && let Some(widget) = &mut menu.category_widget
+                    {
+                        widget.clear_search(&self.gfx)?;
+                    }
+                } else if vk == VK_BACK.0
+                    || vk == windows::Win32::UI::Input::KeyboardAndMouse::VK_DELETE.0
+                {
                     if let Some(menu) = &mut self.start_menu
                         && let Some(widget) = &mut menu.category_widget
                     {
@@ -542,7 +681,7 @@ impl App {
 
     pub(super) fn record_app_launch(&mut self, id: &str) {
         let trimmed = id.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || trimmed.to_ascii_lowercase().starts_with("ms-settings:") {
             return;
         }
         let alias = self.canonical_desktop_alias(trimmed);

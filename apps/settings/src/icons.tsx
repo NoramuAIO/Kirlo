@@ -6,25 +6,36 @@
 
 import type { ReactNode } from "react";
 
-export type SectionId = "appearance" | "dock" | "windows" | "menubar" | "system";
+export type SectionId =
+  | "appearance"
+  | "dock"
+  | "widgets"
+  | "menubar"
+  | "aiUsage"
+  | "start"
+  | "windows"
+  | "panels"
+  | "system";
 
 const TILES: Record<SectionId, [string, string]> = {
-  appearance: ["#5c5c62", "#1c1c1e"],
+  appearance: ["#6b6b74", "#222226"],
   dock: ["#4aa3ff", "#0a6cf0"],
-  windows: ["#b57bff", "#7d3ff0"],
+  widgets: ["#38bdf8", "#0284c7"],
   menubar: ["#ff9f45", "#f0640a"],
+  aiUsage: ["#8b5cf6", "#4f46e5"],
+  start: ["#34d399", "#059669"],
+  windows: ["#b57bff", "#7d3ff0"],
+  panels: ["#fb7185", "#e11d48"],
   system: ["#a1a1a6", "#6e6e73"],
 };
 
 const GLYPHS: Record<SectionId, ReactNode> = {
-  // A circle half light, half dark, as macOS draws Appearance.
   appearance: (
     <>
       <circle cx="12" cy="12" r="6.6" fill="none" stroke="#fff" strokeWidth="1.6" />
       <path d="M12 5.4a6.6 6.6 0 0 1 0 13.2z" fill="#fff" />
     </>
   ),
-  // A dock: three icons on a shelf.
   dock: (
     <>
       <rect x="4" y="14.5" width="16" height="5" rx="1.6" fill="#fff" opacity="0.55" />
@@ -33,15 +44,13 @@ const GLYPHS: Record<SectionId, ReactNode> = {
       <rect x="14.6" y="10.5" width="3.4" height="3.4" rx="0.9" fill="#fff" />
     </>
   ),
-  // Two overlapping windows.
-  windows: (
+  widgets: (
     <>
-      <rect x="4.5" y="5.5" width="11" height="8.5" rx="1.4" fill="#fff" opacity="0.55" />
-      <rect x="8.5" y="9.5" width="11" height="9" rx="1.4" fill="#fff" />
-      <rect x="8.5" y="9.5" width="11" height="2.2" rx="1" fill="#000" opacity="0.18" />
+      <rect x="4.5" y="5" width="6.5" height="6.5" rx="1.8" fill="#fff" />
+      <rect x="13" y="5" width="6.5" height="6.5" rx="1.8" fill="#fff" opacity="0.7" />
+      <rect x="4.5" y="13.5" width="15" height="5.5" rx="1.8" fill="#fff" opacity="0.85" />
     </>
   ),
-  // A bar across the top of a screen.
   menubar: (
     <>
       <rect x="4" y="5" width="16" height="14" rx="2" fill="#fff" opacity="0.55" />
@@ -49,7 +58,36 @@ const GLYPHS: Record<SectionId, ReactNode> = {
       <circle cx="16.8" cy="6.8" r="0.9" fill="#f0640a" />
     </>
   ),
-  // A gear.
+  aiUsage: (
+    <>
+      <path d="M12 4.5l1.9 4.9 4.9 1.9-4.9 1.9L12 18.1l-1.9-4.9-4.9-1.9 4.9-1.9z" fill="#fff" />
+      <circle cx="17.5" cy="17.2" r="1.4" fill="#fff" opacity="0.8" />
+    </>
+  ),
+  start: (
+    <>
+      <rect x="5" y="5" width="6" height="6" rx="1.3" fill="#fff" />
+      <rect x="13" y="5" width="6" height="6" rx="1.3" fill="#fff" opacity="0.85" />
+      <rect x="5" y="13" width="6" height="6" rx="1.3" fill="#fff" opacity="0.85" />
+      <rect x="13" y="13" width="6" height="6" rx="1.3" fill="#fff" opacity="0.65" />
+    </>
+  ),
+  windows: (
+    <>
+      <rect x="4.5" y="5.5" width="11" height="8.5" rx="1.4" fill="#fff" opacity="0.55" />
+      <rect x="8.5" y="9.5" width="11" height="9" rx="1.4" fill="#fff" />
+      <rect x="8.5" y="9.5" width="11" height="2.2" rx="1" fill="#000" opacity="0.18" />
+    </>
+  ),
+  panels: (
+    <>
+      <path
+        d="M12 5a4.5 4.5 0 0 0-4.5 4.5v2.7L6 14.5h12l-1.5-2.3V9.5A4.5 4.5 0 0 0 12 5z"
+        fill="#fff"
+      />
+      <path d="M10.2 16a2 2 0 0 0 3.6 0z" fill="#fff" opacity="0.85" />
+    </>
+  ),
   system: (
     <path
       fill="#fff"

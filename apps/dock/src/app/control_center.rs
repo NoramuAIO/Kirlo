@@ -84,12 +84,14 @@ impl App {
             }
             return cc.set_page(&self.gfx, page);
         }
-        if let Some(kind) = match page {
-            ControlPage::SoundOutput => Some(crate::dock_status::StatusItemKind::Sound),
+        let kind = match page {
+            ControlPage::SoundOutput => crate::dock_status::StatusItemKind::Sound,
             ControlPage::Main | ControlPage::Project | ControlPage::Accessibility => {
-                Some(crate::dock_status::StatusItemKind::ControlCenter)
+                crate::dock_status::StatusItemKind::ControlCenter
             }
-        } && let Some(rect) = self.dock_status_screen_rect(kind)
+        };
+        if self.dock_is_shown()
+            && let Some(rect) = self.dock_status_screen_rect(kind)
             && let Some(mon) = monitor_at(POINT {
                 x: (rect.left + rect.right) / 2,
                 y: (rect.top + rect.bottom) / 2,
@@ -109,16 +111,15 @@ impl App {
         let Some(mon) = muelle_shell::system::primary_monitor() else {
             return Ok(());
         };
-        let bar_bounds = self.menubar.as_ref().map_or(
-            RECT {
-                left: mon.screen.left,
-                top: mon.screen.top,
-                right: mon.screen.right,
-                bottom: mon.screen.top + 8,
-            },
-            |bar| bar.bounds(),
-        );
-        let anchor = PopupAnchor::from_menu_bar(mon.screen, bar_bounds, true);
+        let anchor = if let Some(bar_bounds) = self.menu_bar_shown_bounds(mon.screen) {
+            PopupAnchor::from_menu_bar(mon.screen, bar_bounds, true)
+        } else {
+            let placement = match kind {
+                crate::dock_status::StatusItemKind::Sound => self.config.dock_status_items.sound,
+                _ => self.config.dock_status_items.control_center,
+            };
+            self.screen_edge_popup_anchor(mon.screen, placement.dock_position().is_some(), true)
+        };
         self.toggle_control_center_anchored(page, anchor, mon.scale)
     }
 
@@ -451,9 +452,14 @@ impl App {
             y: bar_bottom.saturating_sub(4),
         })
         .map_or(1.0, |m| m.scale);
+        let eff_bottom = if self.menu_bar_shown_bounds(screen).is_some() {
+            bar_bottom
+        } else {
+            screen.top
+        };
         let widget = AccessoryWidget::open(
             &self.gfx,
-            PopupAnchor::from_menu_bar_point(screen, anchor_x, bar_bottom),
+            PopupAnchor::from_menu_bar_point(screen, anchor_x, eff_bottom),
             scale,
             crate::appearance::accessories(),
             self.detailed.accessories.clone(),
@@ -522,9 +528,14 @@ impl App {
         })
         .map_or(1.0, |m| m.scale);
         let icons = crate::tray::hidden_icons_snapshot(&promoted);
+        let eff_bottom = if self.menu_bar_shown_bounds(screen).is_some() {
+            bar_bottom
+        } else {
+            screen.top
+        };
         let widget = crate::hidden_icons::HiddenIconsWidget::open(
             &self.gfx,
-            PopupAnchor::from_menu_bar_point(screen, anchor_x, bar_bottom),
+            PopupAnchor::from_menu_bar_point(screen, anchor_x, eff_bottom),
             system_anchor,
             scale,
             crate::appearance::menu_bar(),
@@ -547,6 +558,64 @@ impl App {
                     widget.handle_press(point);
                 }
             }
+            DecodedEvent::RightClick(point) => {
+                let target = self.hidden_icons.as_ref().and_then(|w| {
+                    let idx = w.icon_index_at(point)?;
+                    let icon = w.icons.get(idx)?.clone();
+                    let screen_pt = w.client_to_screen(point);
+                    Some((icon, w.system_anchor, screen_pt))
+                });
+                if let Some((icon, sys_anchor, screen_pt)) = target {
+                    self.hidden_icons = None;
+                    let t = crate::strings::text();
+                    let mut items = vec![
+                        crate::menu::MenuItem::action(1, format!("{} {}", t.open, icon.name)),
+                        crate::menu::MenuItem::action(2, t.hidden_icons_native.to_owned()),
+                    ];
+                    if icon.executable.is_some() {
+                        items.push(crate::menu::MenuItem::action(
+                            3,
+                            t.show_in_explorer.to_owned(),
+                        ));
+                    }
+                    if !icon.hwnds.is_empty() {
+                        items.push(crate::menu::MenuItem::Separator);
+                        items.push(crate::menu::MenuItem::action(4, t.quit_app.to_owned()));
+                    }
+                    let chosen = crate::menu::show_below(
+                        &self.gfx,
+                        self.input,
+                        &items,
+                        screen_pt,
+                        crate::appearance::menu_bar(),
+                    );
+                    match chosen {
+                        Some(1) => {
+                            if let Some(hwnds) = self.visible_hidden_icon_windows(&icon) {
+                                return Ok(Some(Outside::Activate(hwnds)));
+                            }
+                            if let Some(exe) = icon.executable {
+                                return Ok(Some(Outside::Open(exe)));
+                            }
+                            muelle_shell::launcher::toggle_hidden_icons(sys_anchor);
+                        }
+                        Some(2) => {
+                            muelle_shell::launcher::toggle_hidden_icons(sys_anchor);
+                        }
+                        Some(3) => {
+                            if let Some(exe) = icon.executable {
+                                let _ = muelle_shell::launcher::reveal(&exe);
+                            }
+                        }
+                        Some(4) => {
+                            for &raw in &icon.hwnds {
+                                muelle_shell::tracker::request_close_window(raw);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
             DecodedEvent::Release(point) => {
                 let action = self
                     .hidden_icons
@@ -554,19 +623,22 @@ impl App {
                     .and_then(|w| w.handle_release(point));
                 match action {
                     Some(crate::hidden_icons::HiddenIconAction::ActivateIcon(index)) => {
-                        let hwnds = self
+                        let icon = self
                             .hidden_icons
                             .as_ref()
-                            .and_then(|w| w.icons.get(index))
-                            .map(|icon| icon.hwnds.clone())
-                            .unwrap_or_default();
+                            .and_then(|w| w.icons.get(index).cloned());
                         let sys_anchor = self
                             .hidden_icons
                             .as_ref()
                             .map_or((0, 0), |w| w.system_anchor);
                         self.hidden_icons = None;
-                        if !hwnds.is_empty() {
-                            return Ok(Some(Outside::Activate(hwnds)));
+                        if let Some(icon) = icon {
+                            if let Some(hwnds) = self.visible_hidden_icon_windows(&icon) {
+                                return Ok(Some(Outside::Activate(hwnds)));
+                            }
+                            if let Some(exe) = icon.executable {
+                                return Ok(Some(Outside::Open(exe)));
+                            }
                         }
                         muelle_shell::launcher::toggle_hidden_icons(sys_anchor);
                     }
@@ -591,5 +663,34 @@ impl App {
             _ => {}
         }
         Ok(None)
+    }
+
+    fn visible_hidden_icon_windows(&self, icon: &crate::tray::HiddenIcon) -> Option<Vec<isize>> {
+        use windows::Win32::UI::WindowsAndMessaging::{IsWindow, IsWindowVisible};
+        let mut live: Vec<isize> = icon
+            .hwnds
+            .iter()
+            .copied()
+            .filter(|&raw| {
+                let hwnd = HWND(raw as *mut _);
+                // SAFETY: Read-only window validity/visibility queries.
+                unsafe { IsWindow(Some(hwnd)).as_bool() && IsWindowVisible(hwnd).as_bool() }
+            })
+            .collect();
+        if live.is_empty()
+            && let Some(exe) = icon.executable.as_deref()
+        {
+            for w in &self.windows {
+                if w.app_id.eq_ignore_ascii_case(exe) {
+                    live.push(w.hwnd);
+                }
+            }
+        }
+        if live.is_empty() {
+            None
+        } else {
+            live.dedup();
+            Some(live)
+        }
     }
 }

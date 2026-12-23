@@ -23,8 +23,9 @@ use crate::{
 
 /// Changed when icons are read differently, so entries from before are read
 /// again (2: programs' icons come from their own resources; 3: Store apps'
-/// logos without their tile).
-const MAGIC: &[u8; 4] = b"WDI3";
+/// logos without their tile; 4: protocol/Steam .url icon & name resolution;
+/// 5: composite size+mtime stamps for .exe/.lnk/.url and Store PackageInstallPath).
+const MAGIC: &[u8; 4] = b"WDI5";
 const HEADER_LEN: usize = 4 + 8 + 4 + 4 + 4;
 const SECONDS_PER_DAY: u64 = 86_400;
 
@@ -46,7 +47,7 @@ impl Default for IconCache {
     fn default() -> Self {
         Self::new(
             PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default())
-                .join("Muelle")
+                .join("Kirlo")
                 .join("icons"),
         )
     }
@@ -232,15 +233,127 @@ impl IconCache {
     }
 }
 
+fn hash_file_meta(path: &Path, hasher: &mut DefaultHasher) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    meta.len().hash(hasher);
+    if let Ok(modified) = meta.modified()
+        && let Ok(elapsed) = modified.duration_since(UNIX_EPOCH)
+    {
+        elapsed.as_secs().hash(hasher);
+        elapsed.subsec_nanos().hash(hasher);
+    }
+    true
+}
+
+/// Queries the package install path (which embeds the exact MSIX/Store version)
+/// of a `shell:AppsFolder\<AUMID>` item so Store app updates invalidate icons immediately.
+fn apps_folder_package_stamp(id: &str, hasher: &mut DefaultHasher) -> bool {
+    use windows::{
+        Win32::{
+            Foundation::PROPERTYKEY,
+            System::Com::CoTaskMemFree,
+            UI::Shell::{
+                FOLDERID_AppsFolder, IShellItem2, KF_FLAG_DEFAULT, SHCreateItemInKnownFolder,
+            },
+        },
+        core::{GUID, HSTRING},
+    };
+    // System.AppUserModel.PackageInstallPath = {9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, 15
+    const PKEY_PACKAGE_INSTALL_PATH: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0x9F4C_2855_9F79_4B39_A8D0_E1D4_2DE1_D5F3),
+        pid: 15,
+    };
+    let Some(aumid) = crate::pins::strip_apps_folder(id) else {
+        return false;
+    };
+    // SAFETY: Read-only COM property lookup on an AppsFolder item; frees returned PWSTR.
+    let pkg_dir = unsafe {
+        let Ok(item) = SHCreateItemInKnownFolder::<_, IShellItem2>(
+            &FOLDERID_AppsFolder,
+            KF_FLAG_DEFAULT,
+            &HSTRING::from(aumid),
+        ) else {
+            return false;
+        };
+        item.GetString(&PKEY_PACKAGE_INSTALL_PATH)
+            .ok()
+            .and_then(|ptr| {
+                let s = ptr.to_string().ok();
+                CoTaskMemFree(Some(ptr.0.cast()));
+                s.filter(|s| !s.is_empty())
+            })
+    };
+    if let Some(dir) = pkg_dir {
+        dir.to_ascii_lowercase().hash(hasher);
+        let manifest = Path::new(&dir).join("AppxManifest.xml");
+        let _ = hash_file_meta(&manifest, hasher);
+        return true;
+    }
+    if let Some((target, _)) = crate::pins::apps_folder_target(id) {
+        target.to_ascii_lowercase().hash(hasher);
+        if hash_file_meta(Path::new(&target), hasher) {
+            return true;
+        }
+    }
+    false
+}
+
+fn url_icon_file(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("IconFile=")
+            .or_else(|| trimmed.strip_prefix("iconfile="))
+        {
+            let value = rest.trim().trim_matches('"');
+            if !value.is_empty() {
+                return Some(crate::pins::expand_env_vars(value));
+            }
+        }
+    }
+    None
+}
+
 fn stamp_of(id: &str) -> u64 {
     let since_epoch = |time: SystemTime| {
         time.duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_secs())
     };
-    match fs::metadata(Path::new(id)) {
-        Ok(meta) if meta.is_file() => meta.modified().map_or(0, since_epoch),
-        _ => since_epoch(SystemTime::now()) / SECONDS_PER_DAY,
+    let mut hasher = DefaultHasher::new();
+    let path = Path::new(id);
+    if hash_file_meta(path, &mut hasher) {
+        if crate::tracker::is_shortcut(id) {
+            if let Some(info) = crate::pins::read_link_full(path) {
+                if let Some(target) = info.target {
+                    target.to_ascii_lowercase().hash(&mut hasher);
+                    let _ = hash_file_meta(Path::new(&target), &mut hasher);
+                }
+                if let Some((loc, idx)) = info.icon_location {
+                    loc.to_ascii_lowercase().hash(&mut hasher);
+                    idx.hash(&mut hasher);
+                    let _ = hash_file_meta(Path::new(&loc), &mut hasher);
+                }
+            }
+        } else if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("url"))
+            && let Some(icon_file) = url_icon_file(path)
+        {
+            icon_file.to_ascii_lowercase().hash(&mut hasher);
+            let _ = hash_file_meta(Path::new(&icon_file), &mut hasher);
+        }
+        return hasher.finish() | (1 << 63);
     }
+    if id.starts_with(crate::tracker::APPS_FOLDER) && apps_folder_package_stamp(id, &mut hasher) {
+        return hasher.finish() | (1 << 63);
+    }
+    since_epoch(SystemTime::now()) / SECONDS_PER_DAY
 }
 
 /// Validity of an icon read from `file,index`: changes when another icon is
@@ -345,17 +458,17 @@ mod tests {
     }
 
     #[test]
-    fn stamp_of_should_follow_file_modification_time() {
+    fn stamp_of_should_follow_file_metadata_and_bust_on_change() {
         let file = env::temp_dir().join(format!("muelle-stamp-{}", std::process::id()));
         let _ = fs::write(&file, b"x");
-        let expected = fs::metadata(&file)
-            .and_then(|meta| meta.modified())
-            .map_or(0, |time| {
-                time.duration_since(UNIX_EPOCH)
-                    .map_or(0, |elapsed| elapsed.as_secs())
-            });
-        let stamp = stamp_of(&file.to_string_lossy());
+        let path = file.to_string_lossy().into_owned();
+        let first = stamp_of(&path);
+        let repeated = stamp_of(&path);
+        let _ = fs::write(&file, b"updated-icon-payload");
+        let updated = stamp_of(&path);
         let _ = fs::remove_file(&file);
-        assert_eq!(stamp, expected);
+        assert_ne!(first, 0);
+        assert_eq!(first, repeated);
+        assert_ne!(first, updated);
     }
 }

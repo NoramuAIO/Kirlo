@@ -73,6 +73,7 @@ impl Fixture {
             taskbar_retry: false,
             taskbar_attempts: 0,
             fullscreen: false,
+            behind_lock_screen: false,
             start_hidden: false,
             smart_hidden: false,
             peek_until: None,
@@ -133,6 +134,8 @@ impl Fixture {
             focus_timer: Default::default(),
             start_menu: None,
             start_apps: None,
+            start_apps_loaded_at: None,
+            _start_menu_watch: None,
             start_icons: Default::default(),
             start_icons_loading: Default::default(),
             desktop_pin_aliases: HashMap::new(),
@@ -598,6 +601,7 @@ fn native_weather_hover_keeps_the_dock_open_and_disabling_releases_it() -> Resul
         revision: 0,
         language: muelle_config::Language::En,
         temperature_unit: Default::default(),
+        weather_style: Default::default(),
     };
     let make_card = |gfx: &Gfx| {
         Card::new(

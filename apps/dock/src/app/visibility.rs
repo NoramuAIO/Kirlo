@@ -79,17 +79,53 @@ pub(super) fn dock_should_hide(
 }
 
 impl App {
+    /// Whether the Dock is currently visible on screen (not hidden or fullscreen).
+    pub(super) fn dock_is_shown(&self) -> bool {
+        self.stage.is_some()
+            && !self.fullscreen
+            && self.slide.value < 0.5
+            && self.slide.target < 0.5
+    }
+
+    /// Returns the Menu Bar bounds on `screen` only if a bar on that monitor is
+    /// currently visible on screen.
+    pub(super) fn menu_bar_shown_bounds(&self, screen: RECT) -> Option<RECT> {
+        self.menubar
+            .as_ref()
+            .and_then(|bar| bar.shown_bounds_on(screen))
+    }
+
+    /// Live top inset occupied by a currently visible Menu Bar on `screen` (`0` when hidden).
+    pub(super) fn menu_bar_shown_inset(&self, screen: RECT) -> i32 {
+        self.menu_bar_shown_bounds(screen)
+            .map_or(0, |b| (b.bottom - b.top).max(0))
+    }
+
+    /// Unified screen-edge popup anchor when neither a visible Dock trigger nor a
+    /// visible Menu Bar is open: pins flush to the bottom/active Dock edge when
+    /// `prefer_dock` or Menu Bar is disabled, otherwise flush to the top edge.
+    pub(super) fn screen_edge_popup_anchor(
+        &self,
+        screen: RECT,
+        prefer_dock: bool,
+        align_end: bool,
+    ) -> crate::popup_anchor::PopupAnchor {
+        if prefer_dock || !self.config.menu_bar {
+            crate::popup_anchor::PopupAnchor::from_screen_edge(screen, self.position(), align_end)
+        } else {
+            crate::popup_anchor::PopupAnchor::from_screen_top(screen, align_end)
+        }
+    }
+
     pub(super) fn hide_if_unused(&mut self) -> Result<()> {
         // One decision for timer, settings and overlap changes. Automatic
         // hiding wins; intelligent hiding matters only in its absence.
-        // Always reveal the Dock while Muelle's Start menu is open above it.
-        let hidden = self.start_menu.is_none()
-            && dock_should_hide(
-                self.config.auto_hide,
-                self.config.smart_hide,
-                self.smart_hidden,
-                self.start_hidden,
-            );
+        let hidden = dock_should_hide(
+            self.config.auto_hide,
+            self.config.smart_hide,
+            self.smart_hidden,
+            self.start_hidden,
+        );
         if hidden && let Some(until) = self.peek_until {
             // Out for an app asking for attention: hide once its bounce is
             // over. Other paths can re-arm the timer sooner; it waits again.
@@ -108,6 +144,71 @@ impl App {
             }
             self.peek_until = None;
         }
+        // Self-healing reconciliation: never let a missed one-shot WM_MOUSELEAVE,
+        // dropped OLE DragLeave, or stale hover flag lock the Dock permanently open.
+        if hidden && !self.start_hidden {
+            let mut cursor = POINT::default();
+            // SAFETY: Read-only cursor & physical button state queries.
+            let has_cursor = unsafe { GetCursorPos(&mut cursor).is_ok() };
+            let any_mouse_down = unsafe {
+                GetAsyncKeyState(i32::from(
+                    windows::Win32::UI::Input::KeyboardAndMouse::VK_LBUTTON.0,
+                )) < 0
+                    || GetAsyncKeyState(i32::from(
+                        windows::Win32::UI::Input::KeyboardAndMouse::VK_RBUTTON.0,
+                    )) < 0
+            };
+            if self.drag_over && !any_mouse_down {
+                self.drag_over = false;
+            }
+            if has_cursor && !any_mouse_down && self.drag.is_none() && !self.menu_open {
+                let pt_in = |r: RECT| {
+                    cursor.x >= r.left
+                        && cursor.x < r.right
+                        && cursor.y >= r.top
+                        && cursor.y < r.bottom
+                };
+                if self.hovering
+                    && self
+                        .stage
+                        .as_ref()
+                        .is_some_and(|s| !pt_in(s.hover_zone) && !pt_in(s.rest_zone))
+                {
+                    self.hovering = false;
+                    self.amount.target = 0.0;
+                }
+                if self.weather.hovering
+                    && self
+                        .weather
+                        .card
+                        .as_ref()
+                        .is_none_or(|c| !pt_in(c.key.placement.bounds))
+                {
+                    self.weather.hovering = false;
+                }
+                if self.dock_clock.hovering
+                    && self
+                        .dock_clock
+                        .card
+                        .as_ref()
+                        .is_none_or(|c| !pt_in(c.key.placement.bounds))
+                {
+                    self.dock_clock.hovering = false;
+                }
+                for slot in 0..4 {
+                    if self.dock_status.hovering[slot]
+                        && self.dock_status.cards[slot]
+                            .as_ref()
+                            .is_none_or(|c| !pt_in(c.key.placement.bounds))
+                    {
+                        self.dock_status.hovering[slot] = false;
+                    }
+                }
+            }
+            if self.switching && self.alt_tab.is_none() && self.follow.is_none() {
+                self.switching = false;
+            }
+        }
         if hidden
             && !self.start_hidden
             && !self.weather_holds_open()
@@ -117,12 +218,20 @@ impl App {
         {
             let _ = self.adopt_card_hover(pointer);
         }
+        let dock_popup_holds_open = self.slide.value < 0.5
+            && (self.start_menu.is_some()
+                || self.notif_center.is_some()
+                || self.control_center.is_some()
+                || self.ai_usage_popup.is_some()
+                || self.task_view.is_some());
         if hidden
             && !self.start_hidden
             && (self.mascot.is_some()
+                || self.companion_holds_open()
                 || self.weather_holds_open()
                 || self.dock_clock_holds_open()
                 || self.dock_status_holds_open()
+                || dock_popup_holds_open
                 || self.menu_open
                 || self.press.is_some()
                 || self.drag_over
@@ -130,8 +239,7 @@ impl App {
                 || self.drag.is_some()
                 || self.switching
                 || self.preview.is_some()
-                || self.group_view.is_some()
-                || self.start_menu.is_some())
+                || self.group_view.is_some())
         {
             return Ok(());
         }
@@ -614,7 +722,7 @@ impl App {
                 }
             }
         }
-        let dock_for_front = (!self.config.hides_automatically() && !fullscreen)
+        let dock_for_front = (self.config.reserves_dock_space() && !fullscreen)
             .then_some(self.dock_clearance)
             .flatten();
         if let Some((edge, strip_rect, strip_screen)) = dock_for_front
@@ -659,18 +767,22 @@ impl App {
                 self.close_preview();
                 self.close_group_view();
                 self.hovering = false;
+                self.drag_over = false;
                 self.amount = Spring::at(0.0, HOVER_OMEGA);
-                self.press = None;
-                self.drag = None;
-                self.ghost = None;
-                self.stop_drag_input();
+                // Do not wipe an in-flight non-drag click if fullscreen flickers mid-click.
+                if self.drag.is_some() {
+                    self.press = None;
+                    self.drag = None;
+                    self.ghost = None;
+                    self.stop_drag_input();
+                }
             }
             if let Err(error) = self.place_windows() {
                 self.fullscreen = previous;
                 return Err(error);
             }
             if !fullscreen
-                && !self.config.hides_automatically()
+                && self.config.reserves_dock_space()
                 && let Some((edge, strip_rect, strip_screen)) = self.dock_clearance
             {
                 if let Some(appbar) = &mut self.appbar {
@@ -682,8 +794,16 @@ impl App {
                 }
                 tracker::push_maximized_clear_of_dock(edge, strip_rect, strip_screen);
             }
+            if fullscreen {
+                self.behind_lock_screen = tracker::foreground_is_lock_screen();
+            } else if std::mem::take(&mut self.behind_lock_screen) {
+                let _ = self.refresh_backdrops();
+            }
             if !fullscreen && self.config.hides_automatically() {
                 edge_watch::retry_dock_monitors();
+            }
+            if !fullscreen && let Some(hook) = &self.winkey_hook {
+                hook.refresh();
             }
         }
         if !fullscreen && !self.config.hides_automatically() {
@@ -747,7 +867,7 @@ impl App {
     }
 
     pub(super) fn work_area_drifted(&self) -> bool {
-        if self.fullscreen || self.config.hides_automatically() {
+        if self.fullscreen || !self.config.reserves_dock_space() {
             return false;
         }
         let Some((edge, strip_rect, strip_screen)) = self.dock_clearance else {

@@ -62,11 +62,11 @@ pub struct AiUsageHistoryStore {
     pub last_readings: HashMap<String, ProviderLastReading>,
 }
 
-/// Default location `%APPDATA%\Muelle\ai-usage-history.json`.
+/// Default location `%APPDATA%\Kirlo\ai-usage-history.json`.
 #[must_use]
 pub fn default_ai_usage_history_path() -> PathBuf {
     PathBuf::from(env::var_os("APPDATA").unwrap_or_default())
-        .join("Muelle")
+        .join("Kirlo")
         .join("ai-usage-history.json")
 }
 

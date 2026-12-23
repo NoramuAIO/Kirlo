@@ -23,6 +23,7 @@ fn mount(fixture: &mut Fixture) -> Result<Place> {
         1.0,
         Entrance::Quiet,
         None,
+        true,
     )?;
     view.set_motion(true)?;
     app.companion.view = Some(view);

@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
-use super::{App, COMPANION_TIMER};
+use super::{App, COMPANION_TIMER, HIDE_DELAY_MS, HIDE_TIMER};
 use crate::mascot::{
     Place,
     companion::{Companion, Entrance, Next, Poke},
@@ -16,6 +16,20 @@ use crate::mascot::{
 pub(crate) fn companion_poke(poke: Poke) {
     super::with_app("mascota", |app| {
         app.poke_companion(poke);
+        Ok(())
+    });
+}
+
+/// The pointer left the companion's hit box: let an auto-hiding Dock hide
+/// once the usual delay elapses if nothing else holds it open.
+pub(crate) fn companion_left() {
+    super::with_app("salida de la mascota", |app| {
+        if app.config.hides_automatically() && !app.hovering {
+            // SAFETY: Live UI window on this thread.
+            unsafe {
+                SetTimer(Some(app.input), HIDE_TIMER, HIDE_DELAY_MS, None);
+            }
+        }
         Ok(())
     });
 }
@@ -59,26 +73,53 @@ impl App {
         }
     }
 
-    /// Just turned on in Settings: it says hello on the dock.
+    /// Just turned on in Settings: it says hello right on the dock first.
     pub(super) fn greet_companion(&mut self) {
         self.companion.entrance = Entrance::Greet;
         self.companion.on_bar = false;
-        // Its first round shows the menu bar walk.
-        self.companion.next_trip = Some(Instant::now());
+        // Stay on the dock for a full round before visiting the menu bar.
+        self.companion.next_trip = Some(Instant::now() + TRIP_EVERY);
         self.companion.retry_after = None;
         self.suspend_companion();
+    }
+
+    /// Re-asserts TOPMOST z-order on any active companion or event mascot above the Dock.
+    pub(super) fn raise_mascot(&self) {
+        if let Some(view) = &self.companion.view {
+            view.raise();
+        }
+        if let Some(mascot) = &self.mascot {
+            mascot.raise();
+        }
+    }
+
+    /// Whether the pointer is currently over the Dock companion's hit box.
+    pub(super) fn companion_holds_open(&self) -> bool {
+        self.companion
+            .view
+            .as_ref()
+            .is_some_and(Companion::is_hovered)
     }
 
     /// No system reads or visual mutations for an unchanged, visible companion.
     /// The existing render path gives immediate hide/show and geometry updates.
     pub(super) fn sync_companion(&mut self) {
+        let popup_open = self.menu_open
+            || self.weather.popup.is_some()
+            || self.start_menu.is_some()
+            || self.notif_center.is_some()
+            || self.control_center.is_some()
+            || self.ai_usage_popup.is_some()
+            || self.hidden_icons.is_some()
+            || self.accessory_widget.is_some()
+            || self.task_view.is_some()
+            || self.alt_tab.is_some();
         let wanted = self.config.mascot
             && self.config.mascot_always_visible
             && !self.companion.locked
             && !self.fullscreen
             && self.mascot.is_none()
-            && !self.menu_open
-            && self.weather.popup.is_none();
+            && !popup_open;
         if self.switching {
             if wanted {
                 self.pause_companion();
@@ -87,14 +128,12 @@ impl App {
             }
             return;
         }
-        // On the dock it needs the dock at rest and left alone.
+        // Keep the mascot alive while the Dock is visible on screen — even when
+        // hovered (including Automatic/Intelligent reveals) so approaching the
+        // mascot never destroys it; hide only during drags or occluding popups.
         let dock_ready = self.moving_since.is_none()
             && self.slide.target == 0.0
-            && self.slide.value == 0.0
-            && self.slide.is_settled()
-            && !self.hovering
-            && self.amount.value == 0.0
-            && self.press.is_none()
+            && self.slide.value < 0.05
             && self.drag.is_none()
             && !self.drag_over
             && self.preview.is_none()
@@ -176,8 +215,17 @@ impl App {
             return;
         }
         let entrance = std::mem::take(&mut self.companion.entrance);
+        let exclude_from_capture = self.config.mascot_exclude_from_capture;
         let built = (|| -> anyhow::Result<_> {
-            let mut view = Companion::new(&self.gfx, character, place, scale, entrance, owner)?;
+            let mut view = Companion::new(
+                &self.gfx,
+                character,
+                place,
+                scale,
+                entrance,
+                owner,
+                exclude_from_capture,
+            )?;
             let delay = view.set_motion(companion_motion())?;
             Ok((view, delay))
         })();
@@ -234,6 +282,7 @@ impl App {
         else {
             return Ok(false);
         };
+        view.set_exclude_from_capture(self.config.mascot_exclude_from_capture);
         if view.on_bar() && !view.reflow_bar(place)? {
             self.pause_companion();
             return Ok(true);

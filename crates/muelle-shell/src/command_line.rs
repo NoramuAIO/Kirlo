@@ -1,7 +1,7 @@
 //! Argument escaping for direct Windows process launches, never cmd.exe.
 
 // CommandLineToArgvW-compatible quoting, including trailing backslashes.
-pub(crate) fn quote(value: &str) -> String {
+pub fn quote(value: &str) -> String {
     let mut result = String::from("\"");
     let mut slashes = 0;
     for c in value.chars() {

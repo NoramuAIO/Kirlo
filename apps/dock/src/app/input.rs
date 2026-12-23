@@ -111,9 +111,10 @@ impl App {
                 }
             })
         };
-        let over_widget =
-            hits_dock_widget(stage.weather_place) || hits_dock_widget(stage.clock_place);
-        if self.hovering && across < -rise - LEAVE_HALO * stage.scale {
+        let over_widget = hits_dock_widget(stage.weather_place)
+            || hits_dock_widget(stage.clock_place)
+            || stage.status_places.iter().any(|&p| hits_dock_widget(p));
+        if self.hovering && self.press.is_none() && across < -rise - LEAVE_HALO * stage.scale {
             return self.on_mouse_leave();
         }
 
@@ -172,7 +173,19 @@ impl App {
         if pointer == self.input {
             self.on_mouse_move()
         } else {
-            self.on_mouse_leave()
+            self.on_mouse_leave()?;
+            // If `hovering` was already cleared before the menu opened (e.g.
+            // folder menu or widget context menu), ensure auto-hide still runs.
+            if !self.hovering
+                && !self.weather_holds_open()
+                && !self.dock_clock_holds_open()
+                && !self.dock_status_holds_open()
+                && self.config.hides_automatically()
+            {
+                // SAFETY: Timer on our own window.
+                unsafe { SetTimer(Some(self.input), HIDE_TIMER, HIDE_DELAY_MS, None) };
+            }
+            Ok(())
         }
     }
 
@@ -235,13 +248,14 @@ impl App {
             let _ = self.dock_clock_event(pointer, 1)?;
             return Ok(self.dock_clock_holds_open());
         }
-        if self
+        if let Some(card) = self
             .dock_status
             .cards
             .iter()
             .flatten()
-            .any(|c| c.hwnd() == pointer)
+            .find(|c| c.hwnd() == pointer)
         {
+            card.track_after_menu(true);
             let _ = self.dock_status_event(pointer, crate::dock_status::EVENT_ENTER)?;
             return Ok(self.dock_status_holds_open());
         }
@@ -264,7 +278,12 @@ impl App {
         {
             self.stop_drag_input();
         }
-        if !self.hovering || self.drag.is_some() || self.drag_over || self.menu_open {
+        if !self.hovering
+            || self.press.is_some()
+            || self.drag.is_some()
+            || self.drag_over
+            || self.menu_open
+        {
             return Ok(());
         }
         // Moving directly from Dock input onto an overlapping/adjacent Weather or
@@ -345,10 +364,11 @@ impl App {
         if self.press.is_some() {
             // Capture is best effort: this non-activating window also polls
             // until release, including when the pointer leaves the dock.
-            // Fixed icons need the same release/cancel path: otherwise a
-            // button-up outside the dock can leave a press holding it open.
+            // Kill any pending auto-hide timer so a click never gets dropped
+            // by the dock sliding away mid-click.
             // SAFETY: Both calls target our window on its owning thread.
             unsafe {
+                let _ = KillTimer(Some(self.input), HIDE_TIMER);
                 SetCapture(self.input);
                 SetTimer(Some(self.input), DRAG_TIMER, DRAG_POLL_MS, None);
             }
@@ -361,9 +381,19 @@ impl App {
     pub(super) fn pointer_at_click(&mut self) -> Result<Option<POINT>> {
         let mut point = POINT::default();
         // SAFETY: Read-only queries with a live point buffer.
-        unsafe {
+        let over_input = unsafe {
             GetCursorPos(&mut point)?;
-            if windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(point) != self.input {
+            windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(point) == self.input
+        };
+        if !over_input {
+            let inside_visible_dock = self.stage.as_ref().is_some_and(|stage| {
+                self.slide.target < 0.5
+                    && point.x >= stage.hover_zone.left
+                    && point.x < stage.hover_zone.right
+                    && point.y >= stage.hover_zone.top
+                    && point.y < stage.hover_zone.bottom
+            });
+            if !inside_visible_dock {
                 return Ok(None);
             }
         }

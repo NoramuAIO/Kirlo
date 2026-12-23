@@ -13,6 +13,7 @@ mod app {
     // This capture probe plays finite acts, not the interactive companion.
     // Keep its shared module's event boundary without starting the Dock runtime.
     pub(crate) fn companion_poke(_: crate::mascot::companion::Poke) {}
+    pub(crate) fn companion_left() {}
 }
 
 use std::{
@@ -77,8 +78,9 @@ fn main() {
             _ => None,
         };
         if let Some(place) = exact {
-            let mut crab = mascot::Mascot::play(&gfx, mascot::Character::Crab, act, place, 1.25)
-                .expect("play");
+            let mut crab =
+                mascot::Mascot::play(&gfx, mascot::Character::Crab, act, place, 1.25, None, false)
+                    .expect("play");
             let mut msg = MSG::default();
             while !crab.finished() {
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -115,7 +117,8 @@ fn main() {
             ),
         };
         let mut crab =
-            mascot::Mascot::play(&gfx, mascot::Character::Crab, act, place, 1.25).expect("play");
+            mascot::Mascot::play(&gfx, mascot::Character::Crab, act, place, 1.25, None, false)
+                .expect("play");
         let start = Instant::now();
         let marks = [0.15, 0.35, 0.7, 1.2, 1.8, 2.4, 3.1, 4.2];
         let mut next = 0;

@@ -622,16 +622,7 @@ test("retired Windows status-item overrides expose no controls and create no sav
         texts[language].menuBarNotifications, texts[language].menuBarAllDisplays,
         texts[language].islandHoverExpand,
         texts[language].accessoryWidgetOnClick,
-        texts[language].accessoryWidgetThemeSame,
-        texts[language].notificationsCustomToasts,
-        texts[language].menuBarNotificationCenter,
-        texts[language].notificationCenterNotifications,
-        texts[language].notificationCenterCalendar,
-        texts[language].notificationCenterFocus,
-        texts[language].notificationCenterThemeSame,
-        texts[language].menuBarControlCenter,
-        texts[language].controlCenterShowMedia,
-        texts[language].controlCenterThemeSame]);
+        texts[language].accessoryWidgetThemeSame]);
       view.fire(32);
       await settle();
       assert.deepEqual(view.calls, []);
@@ -1436,7 +1427,7 @@ test("floating dock media controls default on and toggle in Dock settings", asyn
 
 test("notification and calendar center exposes section toggles, week start, and independent theme", async () => {
   assert.ok(texts.en.menuBarNotificationCenter);
-  const view = fixture("menubar", {
+  const view = fixture("panels", {
     appearance: "liquidGlass",
     menuBarNotificationCenter: undefined,
     notificationCenterShowFocus: undefined,
@@ -1478,7 +1469,7 @@ test("notification and calendar center exposes section toggles, week start, and 
 
 test("muelle start launcher exposes layout, size, section toggles, and independent theme in Dock settings", async () => {
   assert.ok(texts.en.startMenuCustom);
-  const view = fixture("dock", {
+  const view = fixture("start", {
     appearance: "frosted",
     startMenuCustom: undefined,
     startMenuLayout: undefined,
@@ -1523,7 +1514,7 @@ test("muelle start launcher exposes layout, size, section toggles, and independe
 test("start category show-all toggle and per-category count bar save cleanly in Dock settings", async () => {
   assert.ok(texts.en.startMenuCategoryShowAll);
   assert.ok(texts.en.startMenuCategoryLimit);
-  const view = fixture("dock", {
+  const view = fixture("start", {
     startMenuCustom: true,
     startMenuCategoryShowAll: false,
     startMenuCategoryLimit: 6,
@@ -1550,7 +1541,7 @@ test("start category show-all toggle and per-category count bar save cleanly in 
 test("custom start categories can be created, populated with installed apps, and removed", async () => {
   assert.ok(texts.en.startMenuCustomCategories);
   assert.ok(texts.en.startMenuCustomCategoryAdd);
-  const view = fixture("dock", {
+  const view = fixture("start", {
     startMenuCustom: true,
     startMenuCustomCategories: [],
   }, undefined, {
@@ -1591,7 +1582,7 @@ test("custom start categories can be created, populated with installed apps, and
 
 test("start context menu item toggles and disabling pins save cleanly in Dock settings", async () => {
   assert.ok(texts.en.startMenuContextMenu);
-  const view = fixture("dock", {
+  const view = fixture("start", {
     startMenuCustom: true,
     startMenuShowPinned: true,
     startMenuContextMenu: {
@@ -1622,10 +1613,10 @@ test("start context menu item toggles and disabling pins save cleanly in Dock se
   } finally { unmount(); }
 });
 
-test("Control Center and Accessory widget controls save cleanly in Menu bar settings", async () => {
+test("Control Center and Accessory widget controls save cleanly in Panels and Menu bar settings", async () => {
   assert.ok(texts.en.menuBarControlCenter);
   assert.ok(texts.en.accessoryWidgetOnClick);
-  const view = fixture("menubar", {
+  const view = fixture("panels", {
     menuBar: true,
     accessoryBattery: true,
     menuBarControlCenter: true,
@@ -1650,22 +1641,31 @@ test("Control Center and Accessory widget controls save cleanly in Menu bar sett
     view.fire(32);
     await settle();
     assert.deepEqual(view.calls.at(-1), { controlCenterAppearance: "liquidGlass" });
-
-    view.change(texts.en.accessoryWidgetOnClick, false);
-    view.fire(32);
-    await settle();
-    assert.deepEqual(view.calls.at(-1), { accessoryWidgetOnClick: false });
-
-    view.change(texts.en.accessoryWidgetThemeSame, false);
-    view.fire(32);
-    await settle();
-    assert.deepEqual(view.calls.at(-1), { accessoryWidgetAppearance: "auto" });
-
-    view.change(texts.en.accessoryWidgetTheme, "dark");
-    view.fire(32);
-    await settle();
-    assert.deepEqual(view.calls.at(-1), { accessoryWidgetAppearance: "dark" });
   } finally { unmount(); }
+
+  const barView = fixture("menubar", {
+    menuBar: true,
+    accessoryBattery: true,
+    accessoryWidgetOnClick: true,
+    accessoryWidgetAppearance: null,
+  });
+  const unmountBar = await barView.mount();
+  try {
+    barView.change(texts.en.accessoryWidgetOnClick, false);
+    barView.fire(32);
+    await settle();
+    assert.deepEqual(barView.calls.at(-1), { accessoryWidgetOnClick: false });
+
+    barView.change(texts.en.accessoryWidgetThemeSame, false);
+    barView.fire(32);
+    await settle();
+    assert.deepEqual(barView.calls.at(-1), { accessoryWidgetAppearance: "auto" });
+
+    barView.change(texts.en.accessoryWidgetTheme, "dark");
+    barView.fire(32);
+    await settle();
+    assert.deepEqual(barView.calls.at(-1), { accessoryWidgetAppearance: "dark" });
+  } finally { unmountBar(); }
 });
 
 test("custom Alt+Tab controls save cleanly in Windows settings", async () => {
@@ -1823,14 +1823,26 @@ test("dock and menu bar hiding color, opacity, and keep-windows-below save clean
 });
 
 test("start pinned scroll and max pinned count controls save cleanly and fold when pins are disabled", async () => {
-  const view = fixture("dock", {
+  const view = fixture("start", {
     startMenuCustom: true,
     startMenuShowPinned: true,
     startMenuPinnedScroll: true,
+    startMenuPinnedTop: true,
+    startMenuPinnedRows: 2,
     startMenuPinnedMax: 0,
   });
   const unmount = await view.mount();
   try {
+    view.change(texts.en.startMenuPinnedTop, false);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { startMenuPinnedTop: false });
+
+    view.change(texts.en.startMenuPinnedRows, 3);
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls.at(-1), { startMenuPinnedRows: 3 });
+
     view.change(texts.en.startMenuPinnedScroll, false);
     view.fire(32);
     await settle();
@@ -1853,7 +1865,7 @@ test("start pinned scroll and max pinned count controls save cleanly and fold wh
 });
 
 test("start frequent-apps prioritization toggle saves cleanly", async () => {
-  const view = fixture("dock", {
+  const view = fixture("start", {
     startMenuCustom: true,
     startMenuPrioritizeFrequent: true,
   });
@@ -1898,26 +1910,29 @@ test("weather city input shows saved city, and dock pin sync, custom toasts, dir
     assert.deepEqual(weatherView.calls.at(-1), { weatherPosition: "farLeft" });
   } finally { unmountWeather(); }
 
-  const dockView = fixture("dock", {
-    startMenuCustom: true,
-    startMenuHiddenCategories: [],
-    startMenuDirectUninstall: false,
-    dockSyncTaskbarPins: false,
-    dockHideSystemHosts: true,
+  const widgetsView = fixture("widgets", {
     dockClock: true,
     dockClockPosition: "dockRight",
   });
+  const unmountWidgets = await widgetsView.mount();
+  try {
+    widgetsView.change(texts.en.dockClockPosition, "dockLeft");
+    widgetsView.fire(32);
+    await settle();
+    assert.deepEqual(widgetsView.calls.at(-1), { dockClockPosition: "dockLeft" });
+
+    widgetsView.change(texts.en.dockClock, false);
+    widgetsView.fire(32);
+    await settle();
+    assert.deepEqual(widgetsView.calls.at(-1), { dockClock: false });
+  } finally { unmountWidgets(); }
+
+  const dockView = fixture("dock", {
+    dockSyncTaskbarPins: false,
+    dockHideSystemHosts: true,
+  });
   const unmountDock = await dockView.mount();
   try {
-    dockView.change(texts.en.dockClockPosition, "dockLeft");
-    dockView.fire(32);
-    await settle();
-    assert.deepEqual(dockView.calls.at(-1), { dockClockPosition: "dockLeft" });
-
-    dockView.change(texts.en.dockClock, false);
-    dockView.fire(32);
-    await settle();
-    assert.deepEqual(dockView.calls.at(-1), { dockClock: false });
     dockView.change(texts.en.dockSyncTaskbarPins, true);
     dockView.fire(32);
     await settle();
@@ -1927,64 +1942,77 @@ test("weather city input shows saved city, and dock pin sync, custom toasts, dir
     dockView.fire(32);
     await settle();
     assert.deepEqual(dockView.calls.at(-1), { dockHideSystemHosts: false });
-
-    dockView.change(texts.en.startMenuDirectUninstall, true);
-    dockView.fire(32);
-    await settle();
-    assert.deepEqual(dockView.calls.at(-1), { startMenuDirectUninstall: true });
-
-    dockView.button(texts.en.startMenuCategoryHide);
-    dockView.fire(32);
-    await settle();
-    assert.deepEqual(dockView.calls.at(-1), { startMenuHiddenCategories: ["productivity"] });
   } finally { unmountDock(); }
 
-  const menuView = fixture("menubar", { menuBar: true, notificationsCustomToasts: true });
-  const unmountMenu = await menuView.mount();
+  const startView = fixture("start", {
+    startMenuCustom: true,
+    startMenuHiddenCategories: [],
+    startMenuDirectUninstall: false,
+  });
+  const unmountStart = await startView.mount();
   try {
-    menuView.change(texts.en.notificationsCustomToasts, false);
-    menuView.fire(32);
+    startView.change(texts.en.startMenuDirectUninstall, true);
+    startView.fire(32);
     await settle();
-    assert.deepEqual(menuView.calls.at(-1), { notificationsCustomToasts: false });
-  } finally { unmountMenu(); }
+    assert.deepEqual(startView.calls.at(-1), { startMenuDirectUninstall: true });
+
+    startView.button(texts.en.startMenuCategoryHide);
+    startView.fire(32);
+    await settle();
+    assert.deepEqual(startView.calls.at(-1), { startMenuHiddenCategories: ["productivity"] });
+  } finally { unmountStart(); }
+
+  const panelsView = fixture("panels", { menuBar: true, notificationsCustomToasts: true });
+  const unmountPanels = await panelsView.mount();
+  try {
+    panelsView.change(texts.en.notificationsCustomToasts, false);
+    panelsView.fire(32);
+    await settle();
+    assert.deepEqual(panelsView.calls.at(-1), { notificationsCustomToasts: false });
+  } finally { unmountPanels(); }
 });
 
-test("dock status item placement selectors and runAsAdmin toggle save cleanly across locales", async () => {
+test("dock status item placement selectors, independent AI Usage controls, and runAsAdmin toggle save cleanly across locales", async () => {
   for (const lang of Object.values(texts)) {
     assert.ok(lang.dockStatusTitle);
     assert.ok(lang.dockStatusSound);
-    assert.ok(lang.dockStatusAiUsage);
-    assert.ok(lang.aiUsageDetailMode);
+    assert.ok(lang.aiUsageMenuBarTitle);
+    assert.ok(lang.aiUsageDockTitle);
     assert.ok(lang.runAsAdmin);
   }
-  const dockView = fixture("dock", {});
-  const unmountDock = await dockView.mount();
+  const widgetsView = fixture("widgets", {});
+  const unmountWidgets = await widgetsView.mount();
   try {
-    dockView.change(texts.en.dockStatusSound, "dockRight");
-    dockView.fire(32);
+    widgetsView.change(texts.en.dockStatusSound, "dockRight");
+    widgetsView.fire(32);
     await settle();
-    assert.equal(dockView.calls.at(-1).dockStatusItems.sound, "dockRight");
-    assert.equal(dockView.calls.at(-1).dockStatusItems.controlCenter, "menuBar");
+    assert.equal(widgetsView.calls.at(-1).dockStatusItems.sound, "dockRight");
+    assert.equal(widgetsView.calls.at(-1).dockStatusItems.controlCenter, "menuBar");
+  } finally { unmountWidgets(); }
 
-    dockView.change(texts.en.dockStatusAiUsage, "dockLeft");
-    dockView.fire(32);
-    await settle();
-    assert.equal(dockView.calls.at(-1).dockStatusItems.aiUsage, "dockLeft");
-
-    dockView.change(texts.en.aiUsageDetailMode, "dockOnly");
-    dockView.fire(32);
-    await settle();
-    assert.deepEqual(dockView.calls.at(-1), { aiUsageDetailMode: "dockOnly" });
-  } finally { unmountDock(); }
-
-  const menuView = fixture("menubar", { menuBar: true, aiUsage: true, aiUsageDetailMode: "both" });
-  const unmountMenu = await menuView.mount();
+  const aiView = fixture("aiUsage", { aiUsage: true, aiUsageDock: true, aiUsageDockPosition: "dockRight" });
+  const unmountAi = await aiView.mount();
   try {
-    menuView.change(texts.en.aiUsageDetailMode, "menuBarOnly");
-    menuView.fire(32);
+    aiView.change(texts.en.aiUsageMenuBarStyle, "simple");
+    aiView.fire(32);
     await settle();
-    assert.deepEqual(menuView.calls.at(-1), { aiUsageDetailMode: "menuBarOnly" });
-  } finally { unmountMenu(); }
+    assert.deepEqual(aiView.calls.at(-1), { aiUsageMenuBarStyle: "simple" });
+
+    aiView.change(texts.en.aiUsageDockPosition, "farRight");
+    aiView.fire(32);
+    await settle();
+    assert.deepEqual(aiView.calls.at(-1), { aiUsageDockPosition: "farRight" });
+
+    aiView.change(texts.en.aiUsageDockStyle, "simple");
+    aiView.fire(32);
+    await settle();
+    assert.deepEqual(aiView.calls.at(-1), { aiUsageDockStyle: "simple" });
+
+    aiView.change(texts.en.aiUsageDockShow, false);
+    aiView.fire(32);
+    await settle();
+    assert.deepEqual(aiView.calls.at(-1), { aiUsageDock: false });
+  } finally { unmountAi(); }
 
   const systemView = fixture("system", { runAsAdmin: false });
   const unmountSys = await systemView.mount();

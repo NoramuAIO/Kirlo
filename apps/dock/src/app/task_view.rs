@@ -159,8 +159,13 @@ impl App {
         };
         let entries = self.collect_task_view_entries(&desktops);
 
+        let dock_visible = self.dock_is_shown();
         let (screen, dock_rect, scale) = if let Some(stage) = &self.stage {
-            (stage.key.screen, Some(stage.window_zone), stage.scale)
+            (
+                stage.key.screen,
+                dock_visible.then_some(stage.window_zone),
+                stage.scale,
+            )
         } else if let Some(monitor) = muelle_shell::system::primary_monitor() {
             (monitor.screen, None, monitor.scale)
         } else {
@@ -170,11 +175,6 @@ impl App {
         let mut cfg = self.detailed.win_tab.clone();
         cfg.show_desktops = self.config.win_tab_show_desktops && cfg.show_desktops;
         cfg.show_thumbnails = self.config.win_tab_show_thumbnails && cfg.show_thumbnails;
-
-        if self.config.hides_automatically() && !self.fullscreen {
-            self.slide.target = 0.0;
-            self.last_frame = std::time::Instant::now();
-        }
 
         let view = TaskView::open(
             &self.gfx,

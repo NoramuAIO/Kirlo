@@ -41,6 +41,7 @@ pub struct Key {
     pub revision: u64,
     pub language: muelle_config::Language,
     pub temperature_unit: muelle_config::WeatherTemperatureUnit,
+    pub weather_style: muelle_config::WeatherStyle,
 }
 
 impl Key {
@@ -175,6 +176,7 @@ impl Key {
             && self.revision == other.revision
             && self.language == other.language
             && self.temperature_unit == other.temperature_unit
+            && self.weather_style == other.weather_style
     }
 }
 
@@ -535,33 +537,61 @@ fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
     round.SetSize(Vector2::new(width, height))?;
     round.SetCornerRadius(Vector2::new(radius, radius))?;
     root.SetClip(&gfx.compositor.CreateGeometricClipWithGeometry(&round)?)?;
-    // A deliberate opaque blue weather tile inside the Dock's chosen glass:
-    // one static gradient, no extra backdrop, capture, shaders or animation.
-    let tint = gfx.compositor.CreateLinearGradientBrush()?;
-    tint.SetStartPoint(Vector2::new(0.0, 0.0))?;
-    tint.SetEndPoint(Vector2::new(1.0, 1.0))?;
-    let night = matches!(model.glyph, WeatherGlyph::Moon | WeatherGlyph::NightCloud);
-    let colors = if night {
-        [(0.0, (54, 105, 174)), (1.0, (28, 53, 112))]
+    // Weather card surface style: Sky gradient (default) vs Glass / Compact matching the Dock's ink.
+    let use_glass = !matches!(key.weather_style, muelle_config::WeatherStyle::Sky);
+    let ink = if use_glass && key.style.prefers_dark_ink() {
+        Ink::Dark
     } else {
-        [(0.0, (81, 174, 233)), (1.0, (39, 112, 211))]
+        Ink::Light
     };
-    for (at, (red, green, blue)) in colors {
-        tint.ColorStops()?
-            .Append(&gfx.compositor.CreateColorGradientStopWithOffsetAndColor(
-                at,
-                Color {
-                    A: 255,
-                    R: red,
-                    G: green,
-                    B: blue,
-                },
-            )?)?;
+    if use_glass {
+        let glass_fill = if key.style.prefers_dark_ink() {
+            Color {
+                A: 24,
+                R: 16,
+                G: 24,
+                B: 38,
+            }
+        } else {
+            Color {
+                A: 26,
+                R: 255,
+                G: 255,
+                B: 255,
+            }
+        };
+        let plate = gfx.compositor.CreateSpriteVisual()?;
+        plate.SetSize(Vector2::new(width, height))?;
+        plate.SetBrush(&gfx.compositor.CreateColorBrushWithColor(glass_fill)?)?;
+        root.Children()?.InsertAtTop(&plate)?;
+    } else {
+        let tint = gfx.compositor.CreateLinearGradientBrush()?;
+        tint.SetStartPoint(Vector2::new(0.0, 0.0))?;
+        tint.SetEndPoint(Vector2::new(1.0, 1.0))?;
+        let night = matches!(model.glyph, WeatherGlyph::Moon | WeatherGlyph::NightCloud);
+        let colors = if night {
+            [(0.0, (54, 105, 174)), (1.0, (28, 53, 112))]
+        } else {
+            [(0.0, (81, 174, 233)), (1.0, (39, 112, 211))]
+        };
+        for (at, (red, green, blue)) in colors {
+            tint.ColorStops()?.Append(
+                &gfx.compositor.CreateColorGradientStopWithOffsetAndColor(
+                    at,
+                    Color {
+                        A: 255,
+                        R: red,
+                        G: green,
+                        B: blue,
+                    },
+                )?,
+            )?;
+        }
+        let sky = gfx.compositor.CreateSpriteVisual()?;
+        sky.SetSize(Vector2::new(width, height))?;
+        sky.SetBrush(&tint)?;
+        root.Children()?.InsertAtTop(&sky)?;
     }
-    let sky = gfx.compositor.CreateSpriteVisual()?;
-    sky.SetSize(Vector2::new(width, height))?;
-    sky.SetBrush(&tint)?;
-    root.Children()?.InsertAtTop(&sky)?;
     if key.placement.compact {
         // Side docks frame Meteocons artwork cleanly above a hairline and bold degrees.
         let u = width / 48.0;
@@ -577,13 +607,23 @@ fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
             side,
             side,
         )?;
+        let div_color = if matches!(ink, Ink::Dark) {
+            Color {
+                A: 36,
+                R: 16,
+                G: 24,
+                B: 38,
+            }
+        } else {
+            Color {
+                A: 42,
+                R: 255,
+                G: 255,
+                B: 255,
+            }
+        };
         let div = gfx.compositor.CreateSpriteVisual()?;
-        div.SetBrush(&gfx.compositor.CreateColorBrushWithColor(Color {
-            A: 42,
-            R: 255,
-            G: 255,
-            B: 255,
-        })?)?;
+        div.SetBrush(&gfx.compositor.CreateColorBrushWithColor(div_color)?)?;
         div.SetSize(Vector2::new(
             (width - 16.0 * u).max(8.0),
             (1.0 * u).max(1.0),
@@ -595,13 +635,39 @@ fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
             u,
             16.5,
             true,
-            Ink::Light,
+            ink,
             (width - 10.0 * u).max(1.0),
         )?;
         let bottom_band = height - top_band;
         let x = ((width - degrees.width) / 2.0).max(0.0);
         let deg_top = top_band + ((bottom_band - degrees.height) * 0.5).max(2.0 * u);
         label(gfx, &root, degrees, x, deg_top, 1.0)?;
+    } else if matches!(key.weather_style, muelle_config::WeatherStyle::Compact) {
+        // Compact horizontal glass pill: crisp icon + large degrees centered neatly.
+        let u = height / 48.0;
+        let side = height * 0.78;
+        let degrees = gfx.text_brush_fitted(&model.degrees, u, 21.0, true, ink, width * 0.55)?;
+        let deg_h = degrees.height;
+        let total = side + 8.0 * u + degrees.width;
+        let start_x = ((width - total) * 0.5).max(8.0 * u);
+        let icon = gfx.weather_icon(model.glyph, side / 40.0)?;
+        add(
+            gfx,
+            &root,
+            &icon,
+            start_x,
+            (height - side) * 0.5,
+            side,
+            side,
+        )?;
+        label(
+            gfx,
+            &root,
+            degrees,
+            start_x + side + 8.0 * u,
+            (height - deg_h) * 0.5,
+            1.0,
+        )?;
     } else {
         let u = height / 48.0;
         let side = height * 0.84;
@@ -611,7 +677,7 @@ fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
         label(
             gfx,
             &root,
-            gfx.text_brush_fitted(&model.title, u, 11.5, true, Ink::Light, text_width)?,
+            gfx.text_brush_fitted(&model.title, u, 11.5, true, ink, text_width)?,
             13.0 * u,
             7.0 * u,
             1.0,
@@ -619,7 +685,7 @@ fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
         label(
             gfx,
             &root,
-            gfx.text_brush_fitted(&model.subtitle, u, 10.5, false, Ink::Light, text_width)?,
+            gfx.text_brush_fitted(&model.subtitle, u, 10.5, false, ink, text_width)?,
             13.0 * u,
             26.5 * u,
             0.84,
@@ -629,8 +695,7 @@ fn surface(gfx: &Gfx, key: Key, model: &Model) -> Result<ContainerVisual> {
             4 => 28.0,
             _ => 34.0,
         };
-        let degrees =
-            gfx.text_brush_fitted(&model.degrees, u, font, false, Ink::Light, 58.0 * u)?;
+        let degrees = gfx.text_brush_fitted(&model.degrees, u, font, false, ink, 58.0 * u)?;
         let y = ((height - degrees.height) / 2.0).max(0.0);
         label(gfx, &root, degrees, degrees_x, y, 1.0)?;
         let icon = gfx.weather_icon(model.glyph, side / 40.0)?;
@@ -842,6 +907,7 @@ mod tests {
                                 revision: 0,
                                 language: muelle_config::Language::Es,
                                 temperature_unit: Default::default(),
+                                weather_style: Default::default(),
                             };
                             let model = Model {
                                 degrees: "-100°".into(),

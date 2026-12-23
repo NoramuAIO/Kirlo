@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { type Config, type DockWidgetPosition, type LocatedWeather, type WeatherCity, type WeatherLocationMode, locateWeather, searchWeatherCities, cancelWeatherLocation, openWeatherLocationSettings } from "./config";
+import { type Config, type DockWidgetPosition, type LocatedWeather, type WeatherCity, type WeatherLocationMode, type WeatherStyle, locateWeather, searchWeatherCities, cancelWeatherLocation, openWeatherLocationSettings } from "./config";
 import { Card, Row, SubRow, Toggle, Select } from "./controls";
 import type { Texts } from "./i18n";
 
@@ -161,6 +161,14 @@ export function WeatherSettings({ config, texts: t, onChange }: {
     <Row label={t.weatherShow} hint={t.weatherHint}>
       <Toggle label={t.weatherShow} checked={!!config.weather} onChange={toggle} />
     </Row>
+    <SubRow label={t.weatherStyle} open={!!config.weather}>
+      <Select<WeatherStyle> label={t.weatherStyle} value={config.weatherStyle ?? "sky"}
+        onChange={(weatherStyle) => onChange({ weatherStyle })} options={[
+          { value: "sky", label: t.weatherStyleSky },
+          { value: "glass", label: t.weatherStyleGlass },
+          { value: "compact", label: t.weatherStyleCompact },
+        ]} />
+    </SubRow>
     <SubRow label={t.weatherPosition} open={!!config.weather}>
       <Select<DockWidgetPosition> label={t.weatherPosition} value={config.weatherPosition ?? "dockRight"}
         onChange={(weatherPosition) => onChange({ weatherPosition })} options={[

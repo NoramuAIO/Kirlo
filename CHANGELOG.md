@@ -10,6 +10,37 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 ### English
 
+- Rebranded the fork to **Kirlo** (`NoramuAIO/Kirlo`, forked from `crafter-station/Muelle`)
+  with a custom logo/icon set, categorized & searchable Settings UI, and an
+  expanded README.
+- Fixed Alt+Tab window un-maximizing/shrinking by removing duplicate `SW_RESTORE`
+  calls in `launcher::force_bring_to_front`, restoring iconic maximized windows
+  idempotently with `SW_SHOWMAXIMIZED`, using `SwitchToThisWindow` for cloaked
+  virtual-desktop windows, and fixing `tracker::non_zoomed_overlaps_dock`.
+- Hardened fullscreen `Win`-key interception by moving `WH_KEYBOARD_LL` onto a
+  dedicated high-priority non-EcoQoS thread (`kirlo-winkey-hook`) with unlock /
+  fullscreen-exit refresh, stale key-state self-healing, `HWND_TOPMOST` Start
+  Menu focus, and a fallback takeover when native `StartMenuExperienceHost.exe`
+  appears over elevated fullscreen apps.
+- Anchored Start Menu, Category Widget, Notification Center, Control Center,
+  Hidden Icons, Accessory Widget, AI Usage popup, and Task View flush to screen
+  edges whenever the Dock or Menu Bar is hidden, and added optional
+  `dockReserveSpace` for Always-Visible mode plus Dock mascot fixes.
+- Fixed app launching for OBS Studio, Epic Games Launcher, and spaced/env-var
+  shortcuts by setting `ShellExecuteExW` `lpDirectory` (`WorkingDirectory` or
+  exe folder), adding `SEE_MASK_DOENVSUBST`, preserving on-disk executable
+  casing, activating `shell:AppsFolder` via `IApplicationActivationManager`, and
+  quoting `explorer.exe` fallback targets.
+- Added live `StartMenuWatch` filesystem monitoring, automatic versioned `.exe`
+  upgrade migration and dead `AppsFolder`/Start-pin pruning in
+  `prune_missing_apps`, and `WDI5` icon-cache fingerprinting (file size,
+  sub-second mtime, `.lnk` target/icon, `.url` `IconFile=`, and Store
+  `PackageInstallPath`/`AppxManifest.xml`) so uninstalled apps and stale logos
+  refresh automatically.
+- Ported upstream Muelle `v0.1.48`–`v0.1.49` fixes: on-disk executable casing
+  (`ca108f6`), early launch-bounce termination for File Explorer (`b7774d7`),
+  skipping genie on already-minimized uncloaked virtual-desktop windows
+  (`a7c6dc7`), and lock-screen detection with unlock backdrop refresh (`59d6ead`).
 - Added mouse-wheel volume control over the menu bar media island and a floating
   playback control card below Dock hover previews (`dockMediaControls`).
 - Redesigned Muelle's Start menu (`startMenuCustom`, Windows key hook, category

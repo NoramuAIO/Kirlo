@@ -37,7 +37,7 @@ pub fn line(text: &str) {
             .name("muelle-log".into())
             .spawn(move || {
                 let path = env::var_os("LOCALAPPDATA")
-                    .map(|folder| Path::new(&folder).join("Muelle").join("muelle.log"));
+                    .map(|folder| Path::new(&folder).join("Kirlo").join("kirlo.log"));
                 for message in receiver {
                     match message {
                         Message::Line(now, text) => {

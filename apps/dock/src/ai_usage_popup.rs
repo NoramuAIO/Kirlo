@@ -66,6 +66,7 @@ const SCREEN_MARGIN: f32 = 10.0;
 pub enum ChartMode {
     Hourly,
     Trend,
+    Weekly,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -707,6 +708,7 @@ impl AiUsagePopup {
             let chart_title = match self.chart_mode {
                 ChartMode::Hourly => text.usage_chart_hourly,
                 ChartMode::Trend => text.usage_chart_trend,
+                ChartMode::Weekly => "7d",
             };
             let ct_lbl = gfx.text_brush_sized(chart_title, self.scale, 12.0, true, ink)?;
             add_visual(
@@ -719,9 +721,16 @@ impl AiUsagePopup {
                 ct_lbl.height,
             )?;
 
-            // Segmented Chart Mode Switcher (top right of chart card)
+            // Segmented Chart Mode Switcher (top right of chart card: Hourly | Trend | 7d)
             let seg_h = self.px(22.0);
             let seg_y = cursor_y + self.px(8.0);
+            let weekly_lbl = gfx.text_brush_sized(
+                "7d",
+                self.scale,
+                10.5,
+                self.chart_mode == ChartMode::Weekly,
+                ink,
+            )?;
             let trend_lbl = gfx.text_brush_sized(
                 text.usage_chart_trend,
                 self.scale,
@@ -736,9 +745,11 @@ impl AiUsagePopup {
                 self.chart_mode == ChartMode::Hourly,
                 ink,
             )?;
+            let weekly_w = weekly_lbl.width + self.px(14.0);
             let trend_w = trend_lbl.width + self.px(14.0);
             let hourly_w = hourly_lbl.width + self.px(14.0);
-            let trend_x = pad + inner_w - self.px(10.0) - trend_w;
+            let weekly_x = pad + inner_w - self.px(10.0) - weekly_w;
+            let trend_x = weekly_x - self.px(4.0) - trend_w;
             let hourly_x = trend_x - self.px(4.0) - hourly_w;
 
             for (sx, sw, lbl, active_seg, mode) in [
@@ -755,6 +766,13 @@ impl AiUsagePopup {
                     trend_lbl,
                     self.chart_mode == ChartMode::Trend,
                     ChartMode::Trend,
+                ),
+                (
+                    weekly_x,
+                    weekly_w,
+                    weekly_lbl,
+                    self.chart_mode == ChartMode::Weekly,
+                    ChartMode::Weekly,
                 ),
             ] {
                 let sfill = if active_seg {
@@ -933,6 +951,70 @@ impl AiUsagePopup {
                             )?
                             .SetOpacity(0.58)?;
                         }
+                    }
+                }
+                ChartMode::Weekly => {
+                    let weekly = self.history.weekday_distribution(filter_id);
+                    let peak_day_idx = peak_day.map(|(d, _)| usize::from(d));
+                    let has_any = weekly.iter().any(|&v| v > 0);
+                    let chart_brush = draw_weekly_chart_brush(
+                        gfx,
+                        canvas_w as u32,
+                        canvas_h as u32,
+                        self.scale,
+                        light,
+                        accent_color,
+                        &weekly,
+                        peak_day_idx,
+                    )?;
+                    add_visual(
+                        c,
+                        &body_layers,
+                        &chart_brush.cast()?,
+                        canvas_x,
+                        canvas_y,
+                        canvas_w,
+                        canvas_h,
+                    )?;
+                    if !has_any {
+                        let empty_lbl = gfx.text_brush_fitted(
+                            text.usage_no_history_yet,
+                            self.scale,
+                            11.0,
+                            false,
+                            ink,
+                            canvas_w - self.px(16.0),
+                        )?;
+                        add_visual(
+                            c,
+                            &body_layers,
+                            &empty_lbl.brush.cast()?,
+                            canvas_x + (canvas_w - empty_lbl.width) * 0.5,
+                            canvas_y + (canvas_h - empty_lbl.height) * 0.5,
+                            empty_lbl.width,
+                            empty_lbl.height,
+                        )?
+                        .SetOpacity(0.65)?;
+                    }
+                    let axis_y = canvas_y + canvas_h + self.px(2.0);
+                    let slot_w = canvas_w / 7.0;
+                    for (day_idx, day_name) in text.weekdays_short.iter().take(7).enumerate() {
+                        let ax_lbl = gfx.text_brush_sized(day_name, self.scale, 9.5, false, ink)?;
+                        let cx = canvas_x + day_idx as f32 * slot_w + (slot_w - ax_lbl.width) * 0.5;
+                        add_visual(
+                            c,
+                            &body_layers,
+                            &ax_lbl.brush.cast()?,
+                            cx.clamp(canvas_x, canvas_x + canvas_w - ax_lbl.width),
+                            axis_y,
+                            ax_lbl.width,
+                            ax_lbl.height,
+                        )?
+                        .SetOpacity(if peak_day_idx == Some(day_idx) {
+                            0.92
+                        } else {
+                            0.58
+                        })?;
                     }
                 }
             }
@@ -1233,6 +1315,13 @@ impl AiUsagePopup {
                 None,
             )?;
             let fill_w = (bar_w * f32::from(main.used_percent) / 100.0).clamp(0.0, bar_w);
+            let bar_color = if main.used_percent >= 95 {
+                rgba(235, 76, 76, 255)
+            } else if main.used_percent >= 80 {
+                rgba(240, 162, 46, 255)
+            } else {
+                accent
+            };
             if fill_w > 1.0 {
                 add_rounded_box(
                     c,
@@ -1242,7 +1331,7 @@ impl AiUsagePopup {
                     fill_w,
                     bar_h,
                     bar_h * 0.5,
-                    accent,
+                    bar_color,
                     None,
                 )?;
             }
@@ -1268,8 +1357,41 @@ impl AiUsagePopup {
                 )?;
             }
 
-            // Reset countdown & exact clock time
+            // Reset countdown & exact clock time (+ burn-rate / projected pace in Detailed mode)
             let info_y = y + self.px(63.0);
+            if self.detailed
+                && let Some(p) = pacing
+                && p.elapsed_percent >= 5
+                && main.used_percent > 0
+            {
+                let total_secs = main.minutes.max(1) * 60;
+                let elapsed_secs =
+                    (total_secs as f32 * f32::from(p.elapsed_percent) / 100.0).max(60.0);
+                let rate_per_hr = f32::from(main.used_percent) / (elapsed_secs / 3600.0);
+                let pace_info = if p.projected_percent > 100 && main.used_percent < 100 {
+                    let rem_pct = f32::from(100u8.saturating_sub(main.used_percent));
+                    let eta_secs = ((rem_pct / rate_per_hr.max(0.1)) * 3600.0).round() as i64;
+                    format!(
+                        "~{}% · {rate_per_hr:.1}%/h · ETA {}",
+                        p.projected_percent,
+                        format_countdown(eta_secs)
+                    )
+                } else {
+                    format!("~{}% · {rate_per_hr:.1}%/h", p.projected_percent)
+                };
+                let plbl =
+                    gfx.text_brush_fitted(&pace_info, self.scale, 10.0, false, ink, bar_w * 0.54)?;
+                add_visual(
+                    c,
+                    layers,
+                    &plbl.brush.cast()?,
+                    bar_x,
+                    info_y,
+                    plbl.width,
+                    plbl.height,
+                )?
+                .SetOpacity(0.68)?;
+            }
             if let Some(reset_str) = format_window_reset(main, now_unix, text.usage_resets) {
                 let rlbl =
                     gfx.text_brush_fitted(&reset_str, self.scale, 10.5, false, ink, bar_w)?;
@@ -1458,6 +1580,114 @@ impl Drop for AiUsagePopup {
             }
         }
     }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Direct2D weekly bar chart brush draws dimensions, scale, theme, accent, 7 weekday buckets, and peak index"
+)]
+fn draw_weekly_chart_brush(
+    gfx: &Gfx,
+    width: u32,
+    height: u32,
+    scale: f32,
+    light: bool,
+    accent: Color,
+    weekly: &[u32; 7],
+    peak_idx: Option<usize>,
+) -> Result<CompositionSurfaceBrush> {
+    let max_val = weekly.iter().copied().max().unwrap_or(0).max(1) as f32;
+    let w = width.max(1) as f32;
+    let h = height.max(1) as f32;
+    let top_pad = 10.0 * scale;
+    let bot_pad = 4.0 * scale;
+    let usable_h = (h - top_pad - bot_pad).max(1.0);
+    let slot_w = w / 7.0;
+    let bar_w = (slot_w * 0.44).clamp(10.0 * scale, 28.0 * scale);
+    let radius = (bar_w * 0.35).min(6.0 * scale);
+
+    gfx.draw_custom(width.max(1), height.max(1), |dc: &ID2D1DeviceContext| {
+        unsafe {
+            let grid_color = if light {
+                d2d_rgba(30, 48, 70, 0.10)
+            } else {
+                d2d_rgba(235, 244, 255, 0.11)
+            };
+            let grid_brush = dc.CreateSolidColorBrush(&grid_color, None)?;
+            for frac in [0.0f32, 0.5, 1.0] {
+                let gy = top_pad + usable_h * frac;
+                dc.DrawLine(
+                    Vector2 { X: 0.0, Y: gy },
+                    Vector2 { X: w, Y: gy },
+                    &grid_brush,
+                    1.0,
+                    None,
+                );
+            }
+            let normal_color = d2d_rgba(
+                accent.R,
+                accent.G,
+                accent.B,
+                if light { 0.48 } else { 0.55 },
+            );
+            let peak_color = d2d_rgba(accent.R, accent.G, accent.B, 0.96);
+            let empty_color = if light {
+                d2d_rgba(30, 48, 70, 0.08)
+            } else {
+                d2d_rgba(235, 244, 255, 0.09)
+            };
+            let normal_brush = dc.CreateSolidColorBrush(&normal_color, None)?;
+            let peak_brush = dc.CreateSolidColorBrush(&peak_color, None)?;
+            let empty_brush = dc.CreateSolidColorBrush(&empty_color, None)?;
+
+            for (idx, &val) in weekly.iter().enumerate() {
+                let cx = idx as f32 * slot_w + slot_w * 0.5;
+                let left = cx - bar_w * 0.5;
+                let right = cx + bar_w * 0.5;
+                let bottom = h - bot_pad;
+                let is_peak = peak_idx == Some(idx) && val > 0;
+                let bh = if val == 0 {
+                    (4.0 * scale).min(usable_h)
+                } else {
+                    ((val as f32 / max_val) * usable_h).max(6.0 * scale)
+                };
+                let top = bottom - bh;
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    },
+                    radiusX: radius,
+                    radiusY: radius,
+                };
+                let brush = if val == 0 {
+                    &empty_brush
+                } else if is_peak {
+                    &peak_brush
+                } else {
+                    &normal_brush
+                };
+                dc.FillRoundedRectangle(&rr, brush);
+                if is_peak {
+                    let dot_r = 2.8 * scale;
+                    dc.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 {
+                                X: cx,
+                                Y: (top - 5.0 * scale).max(dot_r + 1.0),
+                            },
+                            radiusX: dot_r,
+                            radiusY: dot_r,
+                        },
+                        &peak_brush,
+                    );
+                }
+            }
+        }
+        Ok(())
+    })
 }
 
 #[expect(

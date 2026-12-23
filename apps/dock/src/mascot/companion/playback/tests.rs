@@ -47,8 +47,15 @@ fn native_alt_tab_retains_clocks_poses_workouts_and_windows_for_every_mascot() -
     let gfx = Gfx::new()?;
     for character in CHARACTERS {
         for scale in [1.0, 1.5, 2.0] {
-            let mut view =
-                Companion::new(&gfx, character, place(scale), scale, Entrance::Quiet, None)?;
+            let mut view = Companion::new(
+                &gfx,
+                character,
+                place(scale),
+                scale,
+                Entrance::Quiet,
+                None,
+                true,
+            )?;
             let hwnd = view.hwnd;
             let art = view.neutral.Brush()?;
             view.set_motion(true)?;
@@ -117,7 +124,15 @@ fn native_resumed_bar_motion_preserves_position_and_clamps_only_when_needed() ->
     for character in CHARACTERS {
         let scale = 1.5;
         let original = place(scale);
-        let mut view = Companion::new(&gfx, character, original, scale, Entrance::Quiet, None)?;
+        let mut view = Companion::new(
+            &gfx,
+            character,
+            original,
+            scale,
+            Entrance::Quiet,
+            None,
+            true,
+        )?;
         view.set_motion(true)?;
         view.script = VecDeque::from([Act::Walk(Spot::Away), Act::Workout]);
         view.advance(&gfx)?;

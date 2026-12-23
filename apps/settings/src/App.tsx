@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  type AiUsageDetailMode,
+  type AiUsageStyle,
   type Appearance,
   type Config,
   type CustomStartCategory,
@@ -15,7 +15,9 @@ import {
   type DockHidingMode,
   type DockStatusItemsConfig,
   type DockWidgetPosition,
+  type ExplorerIcon,
   type GenieSpeed,
+  type IconStyle,
   type InstalledApp,
   type MascotCharacter,
   type IslandStyle,
@@ -34,9 +36,12 @@ import {
   START_CATEGORY_LIMIT,
   START_PINNED_MAX,
   MAX_MAGNIFIED_SIZE,
+  buildDiagnostics,
   checkUpdate,
   defaultConfig,
+  exportSettingsJson,
   getAutostart,
+  importSettingsJson,
   openAnimationSettings,
   openConfigsFolder,
   loadWindowsPreferences,
@@ -55,6 +60,8 @@ import {
   saveDetailedSection,
   setAutostart,
 } from "./config";
+import kirloIcon from "./assets/brand/kirlo-icon.png";
+import { searchSettings } from "./searchIndex";
 import { Card, FeatureTile, FeatureTiles, Row, Segmented, Select, Slider, SubRow, Toggle, VisualChoices } from "./controls";
 import {
   AccessoriesTilePreview, DisplaysTilePreview, DockDensityPreview, DockItemPreview, DockPreview, HidingPreview,
@@ -334,7 +341,7 @@ export function App() {
     const readTarget = () => {
       void takeSettingsTarget().then((target) => {
         if (alive && target === "weather") {
-          setSection("dock");
+          setSection("widgets");
           setWeatherTarget((current) => current + 1);
         }
       }).catch(logError("settings target"));
@@ -387,8 +394,42 @@ export function App() {
     };
   }, [flushSettings, flushDetailed]);
 
+  const [searchQuery, setSearchQuery] = useState("");
+  const [highlightTarget, setHighlightTarget] = useState<string | null>(null);
+  const [backupNotice, setBackupNotice] = useState("");
+  const [importDraft, setImportDraft] = useState("");
+  const [showImportBox, setShowImportBox] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
   useEffect(() => {
-    if (config && section === "dock" && weatherTarget) {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && (event.key.toLowerCase() === "k" || event.key.toLowerCase() === "f")) {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      } else if (event.key === "Escape" && searchQuery) {
+        setSearchQuery("");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (!highlightTarget) return;
+    const el = document.getElementById(highlightTarget);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      el.classList.remove("setting-highlight");
+      void el.offsetWidth;
+      el.classList.add("setting-highlight");
+    }
+    const timerId = window.setTimeout(() => setHighlightTarget(null), 1500);
+    return () => window.clearTimeout(timerId);
+  }, [highlightTarget, section]);
+
+  useEffect(() => {
+    if (config && section === "widgets" && weatherTarget) {
       const target = document.getElementById("weather-settings");
       if (target) {
         target.scrollIntoView({ block: "start" });
@@ -635,17 +676,54 @@ export function App() {
             </svg>
           </button>
         </div>
-        <nav>
-          {SECTIONS.map((id) => (
-            <NavItem
-              key={id}
-              section={id}
-              active={section === id}
-              onSelect={() => setSection(id)}
-              badge={id === "system" && waiting ? t.updateBadge : undefined}
+        <div className="sidebar-brand" data-tauri-drag-region>
+          <img src={kirloIcon} alt="Kirlo" />
+          <strong>Kirlo</strong>
+          <span>{version ? `v${version}` : ""}</span>
+        </div>
+        <div className="sidebar-search">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.8" stroke="currentColor" strokeWidth="1.5" />
+            <path d="M10.7 10.7L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+          <input
+            ref={searchInputRef}
+            type="search"
+            aria-label={t.searchPlaceholder}
+            placeholder={t.searchPlaceholder}
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+          />
+          {searchQuery ? (
+            <button
+              type="button"
+              className="sidebar-search-clear"
+              aria-label={t.searchClear}
+              onClick={() => setSearchQuery("")}
             >
-              {sectionTitle(t, id)}
-            </NavItem>
+              ×
+            </button>
+          ) : null}
+        </div>
+        <nav>
+          {SECTION_GROUPS.map((group) => (
+            <div key={group.id} className="nav-group">
+              <div className="nav-group-label">{group.label(t)}</div>
+              {group.items.map((id) => (
+                <NavItem
+                  key={id}
+                  section={id}
+                  active={!searchQuery.trim() && section === id}
+                  onSelect={() => {
+                    setSearchQuery("");
+                    setSection(id);
+                  }}
+                  badge={id === "system" && waiting ? t.updateBadge : undefined}
+                >
+                  {sectionTitle(t, id)}
+                </NavItem>
+              ))}
+            </div>
           ))}
         </nav>
         <footer className="sidebar-footer">
@@ -655,13 +733,13 @@ export function App() {
             <SettingIcon name="external" size={12} />
           </button>
           {projectError ? <p className="project-error" role="alert">{t.githubError}</p> : null}
-          <div className="sidebar-version"><span>Muelle</span><span>{version ? `v${version}` : ""}</span></div>
+          <div className="sidebar-version"><span>Kirlo</span><span>{version ? `v${version}` : ""}</span></div>
         </footer>
       </aside>
 
       <main className="content">
         <header className="content-title" data-tauri-drag-region>
-          {sectionTitle(t, section)}
+          {searchQuery.trim() ? t.searchResultsTitle : sectionTitle(t, section)}
         </header>
         {showBanner && waiting ? (
           <UpdateBanner
@@ -675,9 +753,37 @@ export function App() {
             onNotes={() => showNotes(waiting)}
           />
         ) : null}
-        <div className="content-body" key={section}>
-          {section === "appearance" ? (
+        <div className="content-body" key={searchQuery.trim() ? "__search" : section}>
+          {searchQuery.trim() ? (() => {
+            const hits = searchSettings(searchQuery, t);
+            if (hits.length === 0) {
+              return <div className="search-empty">{t.searchNoResults}</div>;
+            }
+            return (
+              <div className="search-results">
+                {hits.map((hit) => (
+                  <button
+                    key={hit.id}
+                    type="button"
+                    className="search-hit"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setSection(hit.section);
+                      setHighlightTarget(hit.targetId);
+                    }}
+                  >
+                    <span className="search-hit-main">
+                      <span className="search-hit-title">{hit.title(t)}</span>
+                      {hit.hint ? <span className="search-hit-hint">{hit.hint(t)}</span> : null}
+                    </span>
+                    <span className="search-hit-badge">{sectionTitle(t, hit.section)}</span>
+                  </button>
+                ))}
+              </div>
+            );
+          })() : section === "appearance" ? (
             <>
+              <div id="card-theme">
               <Card>
                 <VisualChoices<Appearance>
                   label={ownMenuBarTheme ? t.themeDock : t.theme}
@@ -707,13 +813,45 @@ export function App() {
                   />
                 </SubRow>
               </Card>
+              </div>
+              <div id="card-icons">
+              <Card title={t.iconStyle}>
+                <Row icon={<SettingIcon name="indicators" />} label={t.iconStyle} hint={t.iconStyleHint}>
+                  <Select<IconStyle>
+                    label={t.iconStyle}
+                    value={config.iconStyle ?? "native"}
+                    onChange={(iconStyle) => update({ iconStyle })}
+                    options={[
+                      { value: "native", label: t.iconStyleNative },
+                      { value: "squircleLight", label: t.iconStyleLight },
+                      { value: "squircleDark", label: t.iconStyleDark },
+                      { value: "tinted", label: t.iconStyleTinted },
+                    ]}
+                  />
+                </Row>
+                <Row icon={<SettingIcon name="folder" />} label={t.explorerIcon}>
+                  <Segmented<ExplorerIcon>
+                    label={t.explorerIcon}
+                    value={config.explorerIcon ?? "windows"}
+                    options={[
+                      { value: "windows", label: t.explorerIconWindows },
+                      { value: "finder", label: t.explorerIconFinder },
+                    ]}
+                    onChange={(explorerIcon) => update({ explorerIcon })}
+                  />
+                </Row>
+              </Card>
+              </div>
+              <div id="card-wallpapers">
               <WallpaperGallery texts={t} onApplied={(image) => {
                 wallpaperRevision.current += 1;
                 setWallpaper(image);
               }} />
+              </div>
             </>
           ) : section === "dock" ? (
             <>
+              <div id="card-dock-layout">
               <Card title={t.groupAppearance}>
                 <VisualChoices<DockPosition>
                   label={t.dockPosition}
@@ -769,7 +907,16 @@ export function App() {
                     onChange={(magnifiedSize) => update({ magnifiedSize })}
                   />
                 </SubRow>
+                <Row icon={<SettingIcon name="star" />} label={t.dockShimmer} hint={t.dockShimmerHint}>
+                  <Toggle
+                    label={t.dockShimmer}
+                    checked={config.dockShimmer ?? true}
+                    onChange={(dockShimmer) => update({ dockShimmer })}
+                  />
+                </Row>
               </Card>
+              </div>
+              <div id="card-dock-behavior">
               <Card title={t.groupBehavior}>
                 <VisualChoices<DockHidingMode>
                   label={t.dockHidingMode}
@@ -781,6 +928,17 @@ export function App() {
                   ]}
                   onChange={(mode) => update({ autoHide: mode === "automatic", smartHide: mode === "intelligent" })}
                 />
+                <SubRow
+                  label={t.dockReserveSpace}
+                  hint={t.dockReserveSpaceHint}
+                  open={!config.autoHide && !(config.smartHide ?? false)}
+                >
+                  <Toggle
+                    label={t.dockReserveSpace}
+                    checked={config.dockReserveSpace ?? false}
+                    onChange={(dockReserveSpace) => update({ dockReserveSpace })}
+                  />
+                </SubRow>
                 <SubRow label={t.dockAutoHideSpeed} open={config.autoHide || (config.smartHide ?? false)}>
                   <Segmented<DockAutoHideSpeed>
                     label={t.dockAutoHideSpeed}
@@ -866,6 +1024,20 @@ export function App() {
                     onChange={(mascotBreakReminder) => update({ mascotBreakReminder })}
                   />
                 </SubRow>
+                <SubRow label={t.mascotExcludeCapture} hint={t.mascotExcludeCaptureHint} open={config.mascot}>
+                  <Toggle
+                    label={t.mascotExcludeCapture}
+                    checked={config.mascotExcludeFromCapture ?? true}
+                    onChange={(mascotExcludeFromCapture) => update({ mascotExcludeFromCapture })}
+                  />
+                </SubRow>
+                <Row icon={<SettingIcon name="indicators" />} label={t.separatePinned} hint={t.separatePinnedHint}>
+                  <Toggle
+                    label={t.separatePinned}
+                    checked={config.separatePinned ?? false}
+                    onChange={(separatePinned) => update({ separatePinned })}
+                  />
+                </Row>
                 <Row icon={<SettingIcon name="indicators" />} label={t.showIndicators}>
                   <Toggle
                     label={t.showIndicators}
@@ -909,84 +1081,8 @@ export function App() {
                   />
                 </Row>
               </Card>
-              <div id="weather-settings">
-                <WeatherSettings config={config} texts={t} onChange={update} />
               </div>
-              <Card title={t.dockClockTitle}>
-                <Row icon={<SettingIcon name="clock" />} label={t.dockClock} hint={t.dockClockHint}>
-                  <Toggle
-                    label={t.dockClock}
-                    checked={config.dockClock ?? true}
-                    onChange={(dockClock) => update({ dockClock })}
-                  />
-                </Row>
-                <SubRow label={t.dockClockPosition} open={config.dockClock ?? true}>
-                  <Select<DockWidgetPosition>
-                    label={t.dockClockPosition}
-                    value={config.dockClockPosition ?? "dockRight"}
-                    onChange={(dockClockPosition) => update({ dockClockPosition })}
-                    options={[
-                      { value: "farLeft", label: t.dockPosFarLeft },
-                      { value: "dockLeft", label: t.dockPosDockLeft },
-                      { value: "dockRight", label: t.dockPosDockRight },
-                      { value: "farRight", label: t.dockPosFarRight },
-                    ]}
-                  />
-                </SubRow>
-              </Card>
-              <Card title={t.dockStatusTitle}>
-                <Row icon={<SettingIcon name="menu" />} label={t.dockStatusTitle} hint={t.dockStatusHint}>
-                  <span />
-                </Row>
-                {([
-                  ["controlCenter", t.dockStatusControlCenter, "menu"],
-                  ["sound", t.dockStatusSound, "indicators"],
-                  ["network", t.dockStatusNetwork, "indicators"],
-                  ["bluetooth", t.dockStatusBluetooth, "indicators"],
-                  ["battery", t.dockStatusBattery, "indicators"],
-                  ["notifications", t.dockStatusNotifications, "notifications"],
-                  ["search", t.dockStatusSearch, "windows"],
-                  ["taskView", t.dockStatusTaskView, "windows"],
-                  ["widgets", t.dockStatusWidgets, "windows"],
-                  ["aiUsage", t.dockStatusAiUsage, "indicators"],
-                ] as const).map(([key, label, icon]) => {
-                  const statusItems = config.dockStatusItems ?? DEFAULT_DOCK_STATUS_ITEMS;
-                  return (
-                    <Row key={key} icon={<SettingIcon name={icon} />} label={label}>
-                      <Select<StatusItemPlacement>
-                        label={label}
-                        value={statusItems[key]}
-                        onChange={(value) =>
-                          update({
-                            dockStatusItems: { ...statusItems, [key]: value },
-                          })
-                        }
-                        options={[
-                          { value: "menuBar", label: t.dockPosMenuBar },
-                          { value: "farLeft", label: t.dockPosFarLeft },
-                          { value: "dockLeft", label: t.dockPosDockLeft },
-                          { value: "dockRight", label: t.dockPosDockRight },
-                          { value: "farRight", label: t.dockPosFarRight },
-                          { value: "hidden", label: t.dockPosHidden },
-                        ]}
-                      />
-                    </Row>
-                  );
-                })}
-                <Row icon={<SettingIcon name="indicators" />} label={t.aiUsageDetailMode} hint={t.aiUsageDetailModeHint}>
-                  <Select<AiUsageDetailMode>
-                    label={t.aiUsageDetailMode}
-                    value={config.aiUsageDetailMode ?? "both"}
-                    onChange={(aiUsageDetailMode) => update({ aiUsageDetailMode })}
-                    options={[
-                      { value: "both", label: t.aiUsageDetailBoth },
-                      { value: "dockOnly", label: t.aiUsageDetailDockOnly },
-                      { value: "menuBarOnly", label: t.aiUsageDetailMenuBarOnly },
-                      { value: "off", label: t.aiUsageDetailOff },
-                    ]}
-                  />
-                </Row>
-              </Card>
+              <div id="card-dock-items">
               <Card>
                 <FeatureTiles
                   label={t.dockItems}
@@ -1012,6 +1108,142 @@ export function App() {
                   </div>
                 </Row>
               </Card>
+              </div>
+            </>
+          ) : section === "widgets" ? (
+            <>
+              <div id="weather-settings">
+                <WeatherSettings config={config} texts={t} onChange={update} />
+              </div>
+              <div id="card-dock-clock">
+              <Card title={t.dockClockTitle}>
+                <Row icon={<SettingIcon name="clock" />} label={t.dockClock} hint={t.dockClockHint}>
+                  <Toggle
+                    label={t.dockClock}
+                    checked={config.dockClock ?? true}
+                    onChange={(dockClock) => update({ dockClock })}
+                  />
+                </Row>
+                <SubRow label={t.dockClockPosition} open={config.dockClock ?? true}>
+                  <Select<DockWidgetPosition>
+                    label={t.dockClockPosition}
+                    value={config.dockClockPosition ?? "dockRight"}
+                    onChange={(dockClockPosition) => update({ dockClockPosition })}
+                    options={[
+                      { value: "farLeft", label: t.dockPosFarLeft },
+                      { value: "dockLeft", label: t.dockPosDockLeft },
+                      { value: "dockRight", label: t.dockPosDockRight },
+                      { value: "farRight", label: t.dockPosFarRight },
+                    ]}
+                  />
+                </SubRow>
+              </Card>
+              </div>
+              <div id="card-dock-status">
+              <Card title={t.dockStatusTitle}>
+                <Row icon={<SettingIcon name="menu" />} label={t.dockStatusTitle} hint={t.dockStatusHint}>
+                  <span />
+                </Row>
+                {([
+                  ["controlCenter", t.dockStatusControlCenter, "menu"],
+                  ["sound", t.dockStatusSound, "indicators"],
+                  ["network", t.dockStatusNetwork, "indicators"],
+                  ["bluetooth", t.dockStatusBluetooth, "indicators"],
+                  ["battery", t.dockStatusBattery, "indicators"],
+                  ["notifications", t.dockStatusNotifications, "notifications"],
+                  ["search", t.dockStatusSearch, "windows"],
+                  ["taskView", t.dockStatusTaskView, "windows"],
+                  ["widgets", t.dockStatusWidgets, "windows"],
+                ] as const).map(([key, label, icon]) => {
+                  const statusItems = config.dockStatusItems ?? DEFAULT_DOCK_STATUS_ITEMS;
+                  return (
+                    <Row key={key} icon={<SettingIcon name={icon} />} label={label}>
+                      <Select<StatusItemPlacement>
+                        label={label}
+                        value={statusItems[key]}
+                        onChange={(value) =>
+                          update({
+                            dockStatusItems: { ...statusItems, [key]: value },
+                          })
+                        }
+                        options={[
+                          { value: "menuBar", label: t.dockPosMenuBar },
+                          { value: "farLeft", label: t.dockPosFarLeft },
+                          { value: "dockLeft", label: t.dockPosDockLeft },
+                          { value: "dockRight", label: t.dockPosDockRight },
+                          { value: "farRight", label: t.dockPosFarRight },
+                          { value: "hidden", label: t.dockPosHidden },
+                        ]}
+                      />
+                    </Row>
+                  );
+                })}
+              </Card>
+              </div>
+            </>
+          ) : section === "aiUsage" ? (
+            <>
+              <div id="card-ai-menubar">
+              <Card title={t.aiUsageMenuBarTitle}>
+                <Row icon={<SettingIcon name="indicators" />} label={t.aiUsageMenuBarShow} hint={t.aiUsageHint}>
+                  <Toggle
+                    label={t.aiUsageMenuBarShow}
+                    checked={config.aiUsage}
+                    onChange={(aiUsage) => update({ aiUsage })}
+                  />
+                </Row>
+                <SubRow label={t.aiUsageMenuBarStyle} hint={t.aiUsageStyleHint} open={config.aiUsage}>
+                  <Select<AiUsageStyle>
+                    label={t.aiUsageMenuBarStyle}
+                    value={config.aiUsageMenuBarStyle ?? "detailed"}
+                    onChange={(aiUsageMenuBarStyle) => update({ aiUsageMenuBarStyle })}
+                    options={[
+                      { value: "detailed", label: t.aiUsageStyleDetailed },
+                      { value: "simple", label: t.aiUsageStyleSimple },
+                    ]}
+                  />
+                </SubRow>
+              </Card>
+              </div>
+              <div id="card-ai-dock">
+              <Card title={t.aiUsageDockTitle}>
+                <Row icon={<SettingIcon name="indicators" />} label={t.aiUsageDockShow} hint={t.aiUsageHint}>
+                  <Toggle
+                    label={t.aiUsageDockShow}
+                    checked={config.aiUsageDock ?? false}
+                    onChange={(aiUsageDock) => update({ aiUsageDock })}
+                  />
+                </Row>
+                <SubRow label={t.aiUsageDockPosition} open={config.aiUsageDock ?? false}>
+                  <Select<DockWidgetPosition>
+                    label={t.aiUsageDockPosition}
+                    value={config.aiUsageDockPosition ?? "dockRight"}
+                    onChange={(aiUsageDockPosition) => update({ aiUsageDockPosition })}
+                    options={[
+                      { value: "farLeft", label: t.dockPosFarLeft },
+                      { value: "dockLeft", label: t.dockPosDockLeft },
+                      { value: "dockRight", label: t.dockPosDockRight },
+                      { value: "farRight", label: t.dockPosFarRight },
+                    ]}
+                  />
+                </SubRow>
+                <SubRow label={t.aiUsageDockStyle} hint={t.aiUsageStyleHint} open={config.aiUsageDock ?? false}>
+                  <Select<AiUsageStyle>
+                    label={t.aiUsageDockStyle}
+                    value={config.aiUsageDockStyle ?? "detailed"}
+                    onChange={(aiUsageDockStyle) => update({ aiUsageDockStyle })}
+                    options={[
+                      { value: "detailed", label: t.aiUsageStyleDetailed },
+                      { value: "simple", label: t.aiUsageStyleSimple },
+                    ]}
+                  />
+                </SubRow>
+              </Card>
+              </div>
+            </>
+          ) : section === "start" ? (
+            <>
+              <div id="card-start-main">
               <Card title={t.startMenuTitle}>
                 <Row icon={<SettingIcon name="start" />} label={t.startMenuCustom} hint={t.startMenuCustomHint}>
                   <Toggle
@@ -1071,6 +1303,31 @@ export function App() {
                   />
                 </SubRow>
                 <SubRow
+                  label={t.startMenuPinnedTop}
+                  hint={t.startMenuPinnedTopHint}
+                  open={(config.startMenuCustom ?? true) && (config.startMenuShowPinned ?? true)}
+                >
+                  <Toggle
+                    label={t.startMenuPinnedTop}
+                    checked={config.startMenuPinnedTop ?? true}
+                    onChange={(startMenuPinnedTop) => update({ startMenuPinnedTop })}
+                  />
+                </SubRow>
+                <SubRow
+                  label={t.startMenuPinnedRows}
+                  hint={t.startMenuPinnedRowsHint}
+                  open={(config.startMenuCustom ?? true) && (config.startMenuShowPinned ?? true)}
+                >
+                  <Slider
+                    label={t.startMenuPinnedRows}
+                    unit=""
+                    min={1}
+                    max={4}
+                    value={config.startMenuPinnedRows ?? 2}
+                    onChange={(startMenuPinnedRows) => update({ startMenuPinnedRows })}
+                  />
+                </SubRow>
+                <SubRow
                   label={t.startMenuPinnedScroll}
                   hint={t.startMenuPinnedScrollHint}
                   open={(config.startMenuCustom ?? true) && (config.startMenuShowPinned ?? true)}
@@ -1102,6 +1359,27 @@ export function App() {
                     onChange={(startMenuShowFooter) => update({ startMenuShowFooter })}
                   />
                 </SubRow>
+                <SubRow label={t.startMenuThemeSame} hint={t.startMenuThemeSameHint} open={config.startMenuCustom ?? true}>
+                  <Toggle
+                    label={t.startMenuThemeSame}
+                    checked={config.startMenuAppearance == null}
+                    onChange={(same) => update({ startMenuAppearance: same ? null : config.appearance ?? "auto" })}
+                  />
+                </SubRow>
+                <SubRow label={t.startMenuTheme} stacked open={(config.startMenuCustom ?? true) && config.startMenuAppearance != null}>
+                  <VisualChoices<Appearance>
+                    label={t.startMenuTheme}
+                    hideLabel
+                    columns={3}
+                    value={config.startMenuAppearance ?? config.appearance ?? "auto"}
+                    options={themeChoices}
+                    onChange={(startMenuAppearance) => update({ startMenuAppearance })}
+                  />
+                </SubRow>
+              </Card>
+              </div>
+              <div id="card-start-context">
+              <Card title={t.startMenuContextMenu}>
                 <SubRow label={t.startMenuContextMenu} hint={t.startMenuContextMenuHint} stacked open={config.startMenuCustom ?? true}>
                   <div className="context-menu-grid">
                     {(
@@ -1140,6 +1418,10 @@ export function App() {
                     onChange={(startMenuDirectUninstall) => update({ startMenuDirectUninstall })}
                   />
                 </SubRow>
+              </Card>
+              </div>
+              <div id="card-start-categories">
+              <Card title={t.startMenuCustomCategories}>
                 <SubRow label={t.startMenuCategoryShowAll} hint={t.startMenuCategoryShowAllHint} open={config.startMenuCustom ?? true}>
                   <Toggle
                     label={t.startMenuCategoryShowAll}
@@ -1255,34 +1537,12 @@ export function App() {
                     })}
                   </div>
                 </SubRow>
-                <SubRow label={t.startMenuDirectUninstall} hint={t.startMenuDirectUninstallHint} open={config.startMenuCustom ?? true}>
-                  <Toggle
-                    label={t.startMenuDirectUninstall}
-                    checked={config.startMenuDirectUninstall ?? false}
-                    onChange={(startMenuDirectUninstall) => update({ startMenuDirectUninstall })}
-                  />
-                </SubRow>
-                <SubRow label={t.startMenuThemeSame} hint={t.startMenuThemeSameHint} open={config.startMenuCustom ?? true}>
-                  <Toggle
-                    label={t.startMenuThemeSame}
-                    checked={config.startMenuAppearance == null}
-                    onChange={(same) => update({ startMenuAppearance: same ? null : config.appearance ?? "auto" })}
-                  />
-                </SubRow>
-                <SubRow label={t.startMenuTheme} stacked open={(config.startMenuCustom ?? true) && config.startMenuAppearance != null}>
-                  <VisualChoices<Appearance>
-                    label={t.startMenuTheme}
-                    hideLabel
-                    columns={3}
-                    value={config.startMenuAppearance ?? config.appearance ?? "auto"}
-                    options={themeChoices}
-                    onChange={(startMenuAppearance) => update({ startMenuAppearance })}
-                  />
-                </SubRow>
               </Card>
+              </div>
             </>
           ) : section === "windows" ? (
             <>
+              <div id="card-windows-genie">
               <Card title={t.groupMinimize}>
                 <Row icon={<SettingIcon name="genie" />} label={t.genie} hint={t.genieHint}>
                   <Toggle
@@ -1326,6 +1586,8 @@ export function App() {
                   />
                 </Row>
               </Card>
+              </div>
+              <div id="card-windows-alttab">
               <Card title={t.altTabTitle}>
                 <Row icon={<SettingIcon name="windows" />} label={t.altTabCustom} hint={t.altTabCustomHint}>
                   <Toggle
@@ -1376,6 +1638,8 @@ export function App() {
                   />
                 </SubRow>
               </Card>
+              </div>
+              <div id="card-windows-wintab">
               <Card title={t.winTabTitle}>
                 <Row icon={<SettingIcon name="windows" />} label={t.winTabCustom} hint={t.winTabCustomHint}>
                   <Toggle
@@ -1416,9 +1680,11 @@ export function App() {
                   />
                 </SubRow>
               </Card>
+              </div>
             </>
           ) : section === "menubar" ? (
             <>
+              <div id="card-menubar">
               <Card>
                 <Row icon={<SettingIcon name="menu" />} label={t.menuBarShow} hint={t.menuBarHint}>
                   <Toggle
@@ -1562,23 +1828,6 @@ export function App() {
                     onChange={(accessoryWidgetAppearance) => update({ accessoryWidgetAppearance })}
                   />
                 </SubRow>
-                <SubRow
-                  label={t.aiUsageDetailMode}
-                  hint={t.aiUsageDetailModeHint}
-                  open={config.menuBar && config.aiUsage}
-                >
-                  <Select<AiUsageDetailMode>
-                    label={t.aiUsageDetailMode}
-                    value={config.aiUsageDetailMode ?? "both"}
-                    onChange={(aiUsageDetailMode) => update({ aiUsageDetailMode })}
-                    options={[
-                      { value: "both", label: t.aiUsageDetailBoth },
-                      { value: "dockOnly", label: t.aiUsageDetailDockOnly },
-                      { value: "menuBarOnly", label: t.aiUsageDetailMenuBarOnly },
-                      { value: "off", label: t.aiUsageDetailOff },
-                    ]}
-                  />
-                </SubRow>
                 <SubRow label={t.menuBarRightItems} hint={t.menuBarRightItemsHint} stacked open={config.menuBar}>
                   <div className="context-menu-grid">
                     {(
@@ -1619,6 +1868,11 @@ export function App() {
                   </div>
                 </SubRow>
               </Card>
+              </div>
+            </>
+          ) : section === "panels" ? (
+            <>
+              <div id="card-panels-notif">
               <Card title={t.notificationCenterTitle}>
                 <Row icon={<SettingIcon name="notifications" />} label={t.notificationsCustomToasts} hint={t.notificationsCustomToastsHint}>
                   <Toggle
@@ -1684,6 +1938,8 @@ export function App() {
                   />
                 </SubRow>
               </Card>
+              </div>
+              <div id="card-panels-control">
               <Card title={t.controlCenterTitle}>
                 <Row icon={<SettingIcon name="menu" />} label={t.menuBarControlCenter} hint={t.menuBarControlCenterHint}>
                   <Toggle
@@ -1717,9 +1973,29 @@ export function App() {
                   />
                 </SubRow>
               </Card>
+              </div>
+              <div id="card-panels-accessories">
+              <Card title={t.accessoryBattery}>
+                <Row icon={<SettingIcon name="indicators" />} label={t.accessoryBattery} hint={t.accessoryBatteryHint}>
+                  <Toggle
+                    label={t.accessoryBattery}
+                    checked={config.accessoryBattery}
+                    onChange={(accessoryBattery) => update({ accessoryBattery })}
+                  />
+                </Row>
+                <SubRow label={t.accessoryWidgetOnClick} hint={t.accessoryWidgetOnClickHint} open={config.accessoryBattery}>
+                  <Toggle
+                    label={t.accessoryWidgetOnClick}
+                    checked={config.accessoryWidgetOnClick ?? true}
+                    onChange={(accessoryWidgetOnClick) => update({ accessoryWidgetOnClick })}
+                  />
+                </SubRow>
+              </Card>
+              </div>
             </>
           ) : (
             <>
+              <div id="card-system-general">
               <Card>
                 <Row icon={<SettingIcon name="start" />} label={t.autostart}>
                   <Toggle label={t.autostart} checked={autostart} onChange={changeAutostart} />
@@ -1743,6 +2019,8 @@ export function App() {
                   />
                 </Row>
               </Card>
+              </div>
+              <div id="card-system-updates">
               <Card title={t.updates}>
                 <Row icon={<SettingIcon name="updates" />} label={t.checkUpdates} hint={t.checkUpdatesHint}>
                   <Toggle
@@ -1775,6 +2053,77 @@ export function App() {
                   )}
                 </Row>
               </Card>
+              </div>
+              <div id="card-system-backup">
+              <Card title={t.backupTitle}>
+                <Row icon={<SettingIcon name="folder" />} label={t.backupTitle} hint={backupNotice || undefined}>
+                  <div className="push-group">
+                    <button
+                      type="button"
+                      className="push"
+                      onClick={() => {
+                        void exportSettingsJson()
+                          .then((json) => navigator.clipboard.writeText(json))
+                          .then(() => setBackupNotice(t.copiedFeedback))
+                          .catch((err) => setBackupNotice(String(err)));
+                      }}
+                    >
+                      {t.exportSettings}
+                    </button>
+                    <button
+                      type="button"
+                      className="push"
+                      onClick={() => setShowImportBox((v) => !v)}
+                    >
+                      {t.importSettings}
+                    </button>
+                    <button
+                      type="button"
+                      className="push"
+                      onClick={() => {
+                        void buildDiagnostics()
+                          .then((diag) => navigator.clipboard.writeText(diag))
+                          .then(() => setBackupNotice(t.copiedFeedback))
+                          .catch((err) => setBackupNotice(String(err)));
+                      }}
+                    >
+                      {t.copyDiagnostics}
+                    </button>
+                  </div>
+                </Row>
+                {showImportBox ? (
+                  <Row label={t.importSettings} stacked>
+                    <div className="config-editor-wrap">
+                      <textarea
+                        className="config-json"
+                        spellCheck={false}
+                        value={importDraft}
+                        onChange={(e) => setImportDraft(e.target.value)}
+                      />
+                      <div className="push-group" style={{ marginTop: 8 }}>
+                        <button
+                          type="button"
+                          className="push"
+                          onClick={() => {
+                            void importSettingsJson(importDraft)
+                              .then((imported) => {
+                                setConfig(imported);
+                                setShowImportBox(false);
+                                setImportDraft("");
+                                setBackupNotice(t.importSuccess);
+                              })
+                              .catch(() => setBackupNotice(t.importError));
+                          }}
+                        >
+                          {t.importSettings}
+                        </button>
+                      </div>
+                    </div>
+                  </Row>
+                ) : null}
+              </Card>
+              </div>
+              <div id="card-system-configs">
               <Card title={t.detailedConfigsTitle}>
                 <Row icon={<SettingIcon name="folder" />} label={t.detailedConfigsTitle} hint={t.detailedConfigsHint}>
                   <button type="button" className="push" onClick={() => void openConfigsFolder().catch(logError("open configs folder"))}>
@@ -1993,6 +2342,8 @@ export function App() {
                   </>
                 ) : null}
               </Card>
+              </div>
+              <div id="card-system-reset">
               <Card>
                 <Row icon={<SettingIcon name="reset" />} label={t.reset} hint={confirmingReset ? t.resetConfirmHint : t.resetHint}>
                   <button
@@ -2004,6 +2355,7 @@ export function App() {
                   </button>
                 </Row>
               </Card>
+              </div>
             </>
           )}
           {failed ? (
@@ -2041,7 +2393,12 @@ function updateHint(t: Texts, state: UpdateState, version: string): string {
   }
 }
 
-const SECTIONS: readonly SectionId[] = ["appearance", "dock", "windows", "menubar", "system"];
+const SECTION_GROUPS: readonly { id: string; label: (t: Texts) => string; items: readonly SectionId[] }[] = [
+  { id: "personalization", label: (t) => t.catPersonalization, items: ["appearance"] },
+  { id: "surfaces", label: (t) => t.catSurfaces, items: ["dock", "widgets", "menubar", "aiUsage"] },
+  { id: "launchers", label: (t) => t.catLaunchers, items: ["start", "windows", "panels"] },
+  { id: "system", label: (t) => t.catSystem, items: ["system"] },
+];
 
 const THEMES: readonly Appearance[] = ["auto", "light", "dark", "frosted", "clear", "liquidGlass"];
 
@@ -2072,10 +2429,18 @@ function sectionTitle(t: Texts, section: SectionId): string {
       return t.appearance;
     case "dock":
       return t.dock;
-    case "windows":
-      return t.windows;
+    case "widgets":
+      return t.sectionWidgets;
     case "menubar":
       return t.menuBar;
+    case "aiUsage":
+      return t.sectionAiUsage;
+    case "start":
+      return t.sectionStart;
+    case "windows":
+      return t.windows;
+    case "panels":
+      return t.sectionPanels;
     case "system":
       return t.system;
   }

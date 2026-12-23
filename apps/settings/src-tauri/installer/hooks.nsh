@@ -46,10 +46,10 @@
 
 !macro NSIS_HOOK_POSTINSTALL
   ${If} $MuellePrivacyOffline = 1
-    Push "$APPDATA\Muelle"
+    Push "$APPDATA\Kirlo"
     Call MuelleApplyPrivacyPreferences
     ${If} ${Errors}
-      Abort "Could not save privacy preferences. Muelle has not been started."
+      Abort "Could not save privacy preferences. Kirlo has not been started."
     ${EndIf}
   ${EndIf}
   ; Updates keep whatever the user chose in Settings.
@@ -64,7 +64,7 @@
   !insertmacro MUELLE_STOP_DOCK
   ${If} $MuelleTaskbarRestored <> 1
     SetErrorLevel 2
-    Abort "Windows taskbar restoration could not be verified. Uninstall stopped before removing Muelle or recovery data. Retry when Explorer is responding."
+    Abort "Windows taskbar restoration could not be verified. Uninstall stopped before removing Kirlo or recovery data. Retry when Explorer is responding."
   ${EndIf}
   ; Removes the logon task (and an older Run entry), which would otherwise
   ; keep pointing at the deleted muelle.exe. Updates keep it.
@@ -79,12 +79,14 @@
     SetShellVarContext current
     ; Never erase a recovery record unless restoration has been confirmed.
     ${If} $MuelleTaskbarRestored = 1
+      RmDir /r "$LOCALAPPDATA\Kirlo"
       RmDir /r "$LOCALAPPDATA\Muelle"
     ${EndIf}
-    ; Where Muelle remembers that it starts with Windows.
+    ; Where Kirlo remembers that it starts with Windows.
+    DeleteRegKey HKCU "Software\Kirlo"
     DeleteRegKey HKCU "Software\Muelle"
     ${If} $DeleteAppDataCheckboxState = 1
-      RmDir /r "$APPDATA\Muelle"
+      RmDir /r "$APPDATA\Kirlo"
     ${EndIf}
   ${EndIf}
 !macroend

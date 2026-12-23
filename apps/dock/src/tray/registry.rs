@@ -164,7 +164,7 @@ pub(super) fn records() -> Vec<Record> {
                 executable: text(key.0, w!("ExecutablePath")).and_then(executable),
                 is_promoted: number(key.0, w!("IsPromoted")),
             });
-            if records.len() == 512 {
+            if records.len() == 2048 {
                 break;
             }
         }
@@ -198,20 +198,20 @@ pub(super) fn snapshot(id: u64) -> Option<Vec<u8>> {
 }
 
 pub(super) fn owners(records: &[Record]) -> HashMap<PathBuf, Vec<isize>> {
-    if !records.iter().any(|r| r.guid.is_none() && r.uid.is_some()) {
+    if records.is_empty() {
         return HashMap::new();
     }
     unsafe extern "system" fn collect(window: HWND, data: LPARAM) -> BOOL {
         let list = unsafe { &mut *(data.0 as *mut Vec<isize>) };
         list.push(window.0 as isize);
-        (list.len() < 4096).into()
+        (list.len() < 8192).into()
     }
     let mut windows = Vec::new();
     // SAFETY: The callback borrows our vector only for this synchronous call.
     unsafe {
         let _ = EnumWindows(Some(collect), LPARAM((&raw mut windows) as isize));
         let mut previous = None;
-        while windows.len() < 4096 {
+        while windows.len() < 8192 {
             let Ok(window) = FindWindowExW(Some(HWND_MESSAGE), previous, None, None) else {
                 break;
             };
@@ -247,10 +247,9 @@ pub(super) fn owners(records: &[Record]) -> HashMap<PathBuf, Vec<isize>> {
             continue;
         };
         if records.iter().any(|r| {
-            r.guid.is_none()
-                && r.executable
-                    .as_ref()
-                    .is_some_and(|p| same_executable(p, path))
+            r.executable
+                .as_ref()
+                .is_some_and(|p| same_executable(p, path))
         }) {
             let handles = found.entry(path.clone()).or_default();
             if handles.len() < 128 {

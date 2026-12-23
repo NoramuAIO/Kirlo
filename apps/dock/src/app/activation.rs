@@ -574,6 +574,12 @@ impl App {
 
     /// Refreshes open windows and recomposes the dock if anything changed.
     pub(super) fn sync(&mut self) -> Result<()> {
+        let visible_before: Vec<isize> = self
+            .windows
+            .iter()
+            .filter(|window| !window.minimized)
+            .map(|window| window.hwnd)
+            .collect();
         let attention_changed = self.read_windows();
         self.sync_preview()?;
         let windows = &self.windows;
@@ -628,12 +634,14 @@ impl App {
             save_settings(&self.roster, &self.config);
         }
 
-        // The launching app has opened a window, so finish its current bounce.
+        // The launching app has opened a window, so finish its current bounce
+        // even when a pre-set cap was used (e.g. already-running `explorer.exe`, upstream PR #301).
         let now = Instant::now();
         for (id, bounce) in &mut self.bounces {
-            if bounce.until.is_none() && self.roster.is_running(id) {
+            if bounce.launching && self.roster.is_running(id) {
                 let elapsed = now.duration_since(bounce.start).as_secs_f32();
-                bounce.until = Some(bounce::end_of_hop(elapsed));
+                let landing = bounce::end_of_hop(elapsed);
+                bounce.until = Some(bounce.until.map_or(landing, |limit| limit.min(landing)));
             }
         }
 
@@ -662,12 +670,10 @@ impl App {
         if changed || self.minimized != minimized_before {
             self.refresh()?;
         }
-        let newly_minimized: Vec<isize> = self
-            .minimized
-            .iter()
-            .copied()
-            .filter(|hwnd| !minimized_before.contains(hwnd))
-            .collect();
+        // Only animate windows that were visible before this sync; windows
+        // uncloaked already minimized from another virtual desktop skip Genie (upstream PR #311).
+        let newly_minimized =
+            newly_minimized_for_genie(&self.minimized, &minimized_before, &visible_before);
         if self.started && !self.fullscreen {
             self.start_flights(&newly_minimized);
         }
@@ -683,6 +689,35 @@ impl App {
     pub(super) fn on_foreground_changed(&mut self) -> Result<()> {
         self.close_preview();
         let foreground = tracker::foreground_window();
+        // Defensive fallback for elevated/anti-cheat fullscreen apps where UIPI
+        // prevents a Medium-integrity WH_KEYBOARD_LL hook from receiving VK_LWIN:
+        // if Windows' native StartMenuExperienceHost pops up while Kirlo's custom
+        // Start menu is enabled, seamlessly take focus with Kirlo's Start menu.
+        if self.config.start_menu_custom
+            && self.start_menu.is_none()
+            && foreground != 0
+            && tracker::is_native_start_menu(HWND(foreground as *mut _))
+        {
+            static LAST_TAKEOVER: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            let prev = LAST_TAKEOVER.load(std::sync::atomic::Ordering::Relaxed);
+            if now_ms.saturating_sub(prev) >= 600
+                && LAST_TAKEOVER
+                    .compare_exchange(
+                        prev,
+                        now_ms,
+                        std::sync::atomic::Ordering::SeqCst,
+                        std::sync::atomic::Ordering::Relaxed,
+                    )
+                    .is_ok()
+            {
+                let _ = self.toggle_start_menu();
+                return Ok(());
+            }
+        }
         let identity_changed = self.tracker.refresh_browser(foreground);
         self.flights.retain(|flight| flight.is_current(foreground));
         if identity_changed {
@@ -795,7 +830,19 @@ impl App {
     }
 }
 
-pub(super) fn entry_index_for_window(
+pub(super) fn newly_minimized_for_genie(
+    minimized_now: &[isize],
+    minimized_before: &[isize],
+    visible_before: &[isize],
+) -> Vec<isize> {
+    minimized_now
+        .iter()
+        .copied()
+        .filter(|hwnd| !minimized_before.contains(hwnd) && visible_before.contains(hwnd))
+        .collect()
+}
+
+fn entry_index_for_window(
     entries: &[Entry],
     windows: &[TrackedWindow],
     hwnd: isize,

@@ -1,123 +1,94 @@
 <div align="center">
-  
-<img width="50%" alt="Frame 1116606779" src="https://github.com/user-attachments/assets/8c715a53-a0df-4780-9dd4-09ce3ccd9043" />
 
-### A lightweight, macOS-inspired dock for Windows 10 and 11
+<img width="128" height="128" alt="Kirlo Logo" src="assets/brand/kirlo-preview.png" />
 
-  Muelle replaces the Windows taskbar with a customizable dock and an optional
-  macOS-style menu bar.
+# Kirlo
+
+### A modern, macOS-inspired Windows 10 & 11 desktop shell — Dock, Menu Bar, Start Menu, Control Center, Notification Center, and Window Switchers
+
+[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-0078D6?style=flat-square&logo=windows)](https://github.com/NoramuAIO/Kirlo/releases)
+[![Built With](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri-dea584?style=flat-square&logo=rust)](Cargo.toml)
+[![Fork of Muelle](https://img.shields.io/badge/Fork%20of-crafter--station%2FMuelle-6e5494?style=flat-square&logo=github)](https://github.com/crafter-station/Muelle)
+[![License: MIT](https://img.shields.io/badge/License-MIT-2ea44f?style=flat-square)](LICENSE)
+
+[Features](#-whats-new-in-kirlo) · [Core Dock & Menu Bar](#-core-dock--menu-bar-features) · [Install](#-install) · [Build from Source](#-build-from-source) · [Live Configs](#-live-per-surface-configuration) · [Privacy](#-privacy) · [Credits](#-credits--license)
 
 </div>
 
-<img width="1500" height="436" alt="Frame 1116606780" src="https://github.com/user-attachments/assets/3c91b488-214d-453d-a8c2-a9e0dc7f245e" />
+> **Fork Notice:** **Kirlo** is an actively maintained fork of **[Muelle](https://github.com/crafter-station/Muelle)** by **[crafter-station](https://github.com/crafter-station)** (MIT License).
+> It preserves Muelle's native DirectComposition/Direct2D architecture, lightweight footprint, and upstream improvements (including fixes up through Muelle `v0.1.48`–`v0.1.49`), while expanding it into a complete custom Windows shell with its own Start Menu, Control Center, Notification & Focus Center, custom Alt+Tab / Win+Tab switchers, flexible Dock widgets, and an interactive AI Usage dashboard.
 
-<img width="1000" height="259" alt="ezgif-6345057d171e16ef" src="https://github.com/user-attachments/assets/e5b2ce63-cec1-4d1d-8ef1-a4fa1c668c40" />
+---
 
-| Clawd Pet | Genie Effect on Minimize |
-| :---: | :---: |
-| ![GIF showing mascot the Dock and Menu Bar](https://github.com/user-attachments/assets/580b235e-6141-493a-a333-8f2b96f3acca) | ![GIF showing a window minimizing into the Dock with the Genie effect](https://github.com/user-attachments/assets/878503a8-7286-445d-826b-41c18da013bc) |
-| **Usage preview** | **Usage detail** |
-| ![GIF showing the Dock and Menu Bar automatically hiding and reappearing](https://github.com/user-attachments/assets/60a8f7c0-20fc-429b-977f-d5b4b7d97d88) | ![GIF showing a window minimizing into the Dock with the Genie effect](https://github.com/user-attachments/assets/fbf21cf6-c1c0-4173-9d68-ae883f0d2a45) |
+## ✨ What's New in Kirlo
 
-## Features
+Beyond upstream Muelle's dock and menu bar, Kirlo replaces and unifies the surrounding Windows shell surfaces in native GPU-composited Rust:
 
-- Glass-style dock with smooth, cursor-based icon magnification.
-- Choose the dock's screen edge in Settings → Dock → *Position on screen*:
-  left, bottom, or right. Bottom is the default.
-- Launch, pin, reorder, and manage apps, including recent apps and open windows.
-- Group pinned apps into a single dock icon: drop one app onto another, click
-  the group to fan its apps out, and drag one out of the fan to take it back.
-- Hover over an app with multiple windows to show live, titled previews;
-  hover a preview to inspect the window at full size without activating it;
-  click a preview to switch to that window. Scroll over the previews for more
-  windows, or press Escape to dismiss it.
-- Minimized windows fold into their app's icon with the Genie effect; turn on
-  Settings → Windows → *Show minimized windows* to keep them as live thumbnails
-  on the right side of the dock instead.
-- Click the app already in front to minimize it, as on the Windows taskbar.
-- Right-click an app to see its jump list, with icons, as on the Windows
-  taskbar: pinned and recent items, the app's own categories and its tasks.
-- Drag and drop files onto apps, Downloads, or the Recycle Bin.
-- A shortcuts folder at the right of the dock: its contents open as a menu,
-  with a submenu for each folder inside, like a Windows 10 taskbar toolbar.
-- Dock and menu bar visibility: always visible, automatic, or intelligent
-  (hidden only while the active window reaches under them).
-- Appearance: follow Windows, or pick Light, Dark, Frosted glass, Clear or
-  Liquid Glass; plus a wallpaper gallery with optional automatic changes.
-  Previews are bundled; originals download once and Windows handles rotation offline.
-- An optional system monitor in the menu bar: CPU, memory and network speed.
-- A pixel-art mascot for moments worth it: AI plans, the battery, the network,
-  the recycle bin and a daily hello. Santa is the default; Claude's crab, a cat,
-  a fox, a capybara, a mochi and a girl remain available. Saved choices are kept;
-  an optional break reminder is off by default.
-- Optional battery levels for compatible connected mice and headsets. Enable
-  Settings → Menu bar → *Show accessory battery*; it is off by default.
-- A top menu bar with the app in front, clock, network, volume and battery, the
-  input language, microphone/camera in use, the hidden tray icons, plus
-  the Search and Task View buttons if enabled on the Windows taskbar. The
-  Widgets button is off by default and can be enabled in Settings. With more
-  than one display, each display shows the bar.
-  Promoted tray icons use Windows' cached images and may not reflect live
-  animations or speaking/mute states; the hidden-icons flyout remains native.
-- A curved island in the menu bar for usage limits from Claude Code, Codex,
-  OpenCode Go, Z.ai GLM Coding Plan, Gemini CLI, and Antigravity. Z.ai shows
-  its 5-hour and weekly limits; Gemini Pro and Flash quotas appear separately
-  when available.
-  Claude uses its Code sign-in, with a local Desktop fallback when account and
-  organization can be verified and its saved quota is at most 20 minutes old.
-  A web-only sign-in is not read.
-- Separate Settings app with live changes and a configurable Genie animation.
-  Nine languages: English, Spanish, French, Simplified Chinese, Hindi, Arabic,
-  Bengali, Portuguese and Russian. Pick a language or follow Windows automatically.
+| Surface | Highlights |
+| :--- | :--- |
+| **Custom Start Menu** | Dedicated high-priority `Win`-key hook thread (works reliably around fullscreen apps and games), frequent-app ranking, Windows Settings search, Turkish keyboard/IME & `Ctrl+A` editing support, category cards & popup widget, custom & hideable built-in categories, scrollable/capped Pinned bar, direct uninstall mode, Steam `.url` game titles & artwork, live Start Menu folder watcher, and automatic versioned-upgrade migration. |
+| **Control Center & Volume Mixer** | Frosted-glass Quick Settings (`Win+A`, `Ctrl+Win+V`) with hardware-aware Wi-Fi & Bluetooth toggles, smooth GPU-interpolated volume sliders, audio output picker, and a **per-app Volume Mixer**. |
+| **Notification, Calendar & Focus Center** | Custom frosted toast banners (`notificationsCustomToasts`) with interactive `<action>` buttons (e.g., Windows Clock Timer/Alarm **Dismiss** & **Snooze** via UI Automation), native banner suppression, full Calendar with month/year view switching, and a built-in Focus timer. |
+| **Custom Alt+Tab & Win+Tab** | GPU-composited Alt+Tab switcher that preserves maximized window states without shrinking windows, plus a custom Win+Tab Task View supporting virtual desktop switching and moving windows across desktops. |
+| **Flexible Dock Widgets & Status Placement** | Weather card (Bas Milius Meteocons SVGs, animated forecast hero, 24-hour rolling timeline), Dock Clock, and right-side Menu Bar status items (Control Center, Sound, Network, Bluetooth, Battery, Search, Task View, Widgets, Notifications) can be toggled individually or placed across the Menu Bar and 4 Dock positions (`farLeft`, `dockLeft`, `dockRight`, `farRight`). |
+| **AI Usage Dashboard** | Track quotas for **Claude Code**, **Codex**, **OpenCode Go**, **Z.ai GLM Coding Plan**, **Gemini CLI**, and **Antigravity** independently in the Menu Bar and/or Dock, in compact pill mode or detailed Direct2D charted history mode. |
+| **Smart Shell Ergonomics** | Screen-edge flush anchoring when widgets open while the Dock or Menu Bar is hidden, optional Always-Visible work-area reservation (`dockReserveSpace`), system-host/installer Dock filtering (`dockHideSystemHosts`), compact hover-preview media capsule, custom frosted Hidden Icons overflow with native tray left/right-click support, and optional `runAsAdmin` elevation for elevated fullscreen games. |
+| **Categorized & Searchable Settings** | Reorganized Tauri Settings app with instant search across all options, live auto-saving, and **10 languages** (English, Turkish, Spanish, French, Simplified Chinese, Hindi, Arabic, Bengali, Portuguese, and Russian). |
 
-The Genie effect is **on by default** and can be turned off in Settings → Windows.
-While enabled, Muelle temporarily disables Windows window transitions for
-tracked windows so its minimize animation can run; those transitions are
-restored when Muelle exits.
+---
 
-## Install
+## 🧩 Core Dock & Menu Bar Features
 
-**[Download Muelle-Setup.exe](https://github.com/crafter-station/Muelle/releases/latest/download/Muelle-Setup.exe)**
-(Windows 10 version 1903 or later, or Windows 11; 64-bit) or pick a version from
-[Releases](https://github.com/crafter-station/Muelle/releases).
+Inherited and refined from **[Muelle](https://github.com/crafter-station/Muelle)**:
 
-1. Run `Muelle-Setup.exe`. It installs for your user only: no administrator
-   rights, no wizard, about two seconds.
-2. Muelle is new, so Windows SmartScreen may not recognize it yet and say it
-   protected your PC. Choose **More info → Run anyway**. See the
-   [code-signing policy](https://muelle.crafter.run/code-signing-policy).
-3. Open **Muelle** from the Start menu, then choose **Dock** to
-   personalize the dock and top menu bar.
+- **Glass-style Dock** with smooth cursor-based magnification and **Bottom, Left, or Right** screen placement.
+- **App Management**: Launch, pin, reorder, group pinned apps into folders (drop one onto another, click to fan out), drag & drop files onto apps, Downloads, or Recycle Bin, and open native Windows Jump Lists on right-click.
+- **Live Window Previews & Genie Effect**: Hover multi-window apps for live titled previews (scroll to browse, hover to peek, click to switch); minimized windows fold into their Dock icon with the Genie animation or appear as live thumbnails on the Dock.
+- **Visibility Modes**: **Always visible** (with optional maximized-window work-area reservation), **Automatic** (smooth slide/fade auto-hide with configurable speed), or **Intelligent** (hides only when an active window overlaps the Dock/Menu Bar).
+- **Appearance & Wallpapers**: Follow Windows theme or choose Light, Dark, Frosted Glass, Clear, or Liquid Glass, plus custom hiding background colors/opacity and a bundled wallpaper gallery with rotation.
+- **Top Menu Bar**: Active app name, clock, network (Ethernet opens `ms-settings:network-ethernet`), mouse-wheel volume & media controls, system monitor (CPU, memory, network speed), microphone/camera indicators, hidden tray icons, accessory battery levels for compatible wireless mice & headsets, and multi-monitor mirroring.
+- **Animated Pixel-Art Mascots**: Santa, Claude's crab, cat, fox, capybara, mochi, and girl companions reacting to system events, AI usage, battery, and optional break reminders.
+- **Reliable App Launching & Fresh Icons**: Preserves `.lnk` working directories (`Start in`), command-line arguments, and on-disk casing (fixing apps like OBS Studio and Epic Games Launcher), while fingerprinting file sizes, timestamps, shortcuts, and MSIX package paths (`WDI5` cache) so updated app icons never get stuck.
 
-## Try it on Windows
+> The Genie effect is **on by default** and can be disabled in **Settings → Windows**. While enabled, Kirlo temporarily disables Windows' built-in minimize transitions for tracked windows and restores them cleanly on exit.
+
+---
+
+## 📦 Install
+
+1. Download the latest **`Kirlo_*_x64-setup.exe`** installer from [Releases](https://github.com/NoramuAIO/Kirlo/releases) (or build it locally with `.\scripts\build-installer.ps1`).
+2. Run the installer on **Windows 10 (version 1903 or later)** or **Windows 11 (64-bit)**. It installs per-user without requiring administrator privileges.
+3. Because community builds are unsigned, Windows SmartScreen may show a warning — choose **More info → Run anyway**.
+4. Launch **Kirlo** from the Start menu and right-click the Dock or Menu Bar to open **Settings**.
+
+> **Tip for elevated fullscreen games:** If you play games that run as Administrator (such as anti-cheat titles) and want the `Win` key to always open Kirlo's Start Menu over them, enable **Settings → System → Run as administrator**.
+
+---
+
+## 🛠️ Build from Source
 
 ### Prerequisites
 
-- Windows 10 (version 1903 or later) or Windows 11. On Windows 10 the dock and
-  menu bar are solid instead of glass: Windows 10 has no backdrop blur for
-  desktop apps.
-- Rust with the MSVC toolchain and Visual Studio C++ Build Tools
-- Node.js and pnpm
+- **Windows 10 (1903+)** or **Windows 11 (x64)** *(Windows 11 enables native glass backdrop blur; Windows 10 renders solid surfaces)*
+- **Rust** (MSVC toolchain) + **Visual Studio C++ Build Tools**
+- **Node.js** and **pnpm**
+- *(Optional, for building the installer)* **NSIS** (`makensis`)
 
-### Run the dock
-
-From the repository root:
+### Run Kirlo Dock in development
 
 ```powershell
 cargo run -p muelle
 ```
 
-The dock hides the taskbar while it is running. Press **Ctrl+C** in the
-terminal to exit; Muelle should restore the taskbar automatically. If you need
-to restore it manually:
+Kirlo hides the native Windows taskbar while running. Press **Ctrl+C** to exit cleanly and restore the taskbar. If you ever need to restore the taskbar manually:
 
 ```powershell
 cargo run -p muelle -- --restore
 ```
 
-### Run Settings
+### Run Settings in development
 
-Keep the dock running, open a second terminal, and run:
+With the dock running, open a second terminal:
 
 ```powershell
 cd apps\settings
@@ -125,77 +96,68 @@ pnpm install
 pnpm tauri dev
 ```
 
-This opens the native Settings window. Frontend changes hot-reload; after
-changing the Rust backend, restart `tauri dev`. Settings changes are applied to
-the running dock.
+Frontend changes hot-reload automatically and apply live to the running dock.
 
-## Build and test
+### Build the Windows Installer (NSIS)
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution requirements and PR evidence.
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1
+```
 
-From the repository root:
+Outputs `target\release\bundle\nsis\Kirlo_<version>_x64-setup.exe`.
+
+### Verification & Tests
 
 ```powershell
 cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --locked
+pnpm --dir apps/settings test
+pnpm --dir apps/settings build
 ```
 
-To build the Settings frontend:
+---
 
-```powershell
-cd apps\settings
-pnpm build
-```
+## ⚙️ Live Per-Surface Configuration
 
-## Project layout
+In addition to the visual Settings app, Kirlo writes human-readable JSON config files under `%APPDATA%\Muelle\configs\` that hot-reload automatically when edited:
+
+- `dock.json` — Dock layout, placement, hiding colors, and widget positions
+- `menubar.json` — Menu Bar dimensions, typography, right-side status items, and wheel step
+- `start.json` — Start Menu layout, pinned limits, categories, and context menu options
+- `calendar.json` — Notification & Calendar Center sections, week start, and theme
+- `control_center.json` — Control Center layout and tiles
+- `alt_tab.json` / `win_tab.json` — Custom switcher appearance and behavior
+- `accessories.json` — Wireless accessory battery popup preferences
+
+---
+
+## 🗂️ Project Layout
 
 | Path | Purpose |
-|---|---|
-| `apps/dock` | Native Windows dock |
-| `apps/settings` | Tauri desktop settings app |
-| `crates/muelle-core` | Platform-independent layout and animation logic |
-| `crates/muelle-shell` | Windows shell integration |
-| `crates/muelle-config` | Shared settings and persistence |
-| `muelle` | Astro website |
+| :--- | :--- |
+| `apps/dock` | Native Windows shell binary (Dock, Menu Bar, Start Menu, Control Center, Notifications, Switchers, Popups) |
+| `apps/settings` | Tauri + React desktop Settings application |
+| `crates/muelle-core` | Platform-independent layout, magnification, roster, and spring animation logic |
+| `crates/muelle-shell` | Windows Win32/COM/DWM/UIA shell integration (hooks, launcher, pins, icon cache, notifications, audio mixer) |
+| `crates/muelle-config` | Shared configuration schema, live per-surface configs, app usage & AI usage history persistence |
+| `assets/brand` | Kirlo logos and icons |
+| `scripts` | Build and NSIS installer packaging scripts |
 
-## Privacy
+---
 
-Muelle collects no data, has no telemetry and never sends anything to the
-project. Its network features are optional:
+## 🔒 Privacy
 
-- **Updates:** Settings asks GitHub Releases for a newer version when it
-  opens, and once a day, a couple of minutes after you turn on the computer,
-  Muelle does the same in the background and installs what it finds. Turn off
-  the installing in Settings → System
-  → *Install updates automatically*, or everything with *Check for updates
-  automatically*.
-- **AI provider usage:** while a supported client is running, Muelle reads its
-  existing local sign-in and asks that provider for available plan limits
-  every five minutes while visible, or when you press Refresh. For Gemini CLI
-  and Antigravity, Gemini Pro and Flash quotas are shown separately when
-  available; Antigravity is queried through its local service. Credentials stay
-  in memory and are never stored by Muelle.
-  Claude Desktop's optional fallback reads only local account metadata and
-  saved quota observations; it never decrypts Desktop credentials or adds HTTP
-  requests. Missing, ambiguous or expired observations are not displayed.
-  For Z.ai Coding Plan, Muelle reads
-  the key from OpenCode's local `auth.json` or `ZAI_API_KEY` /
-  `ZHIPU_API_KEY`, then sends it to Z.ai's quota service. Turn usage queries
-  off in Settings → Menu bar → *Show AI provider usage*.
+Kirlo collects **no telemetry** and sends nothing to any Kirlo or Muelle servers. All network features are optional and can be disabled in Settings:
 
-- **Weather:** when enabled, approximate Windows coordinates are sent to
-  Open-Meteo for a cached forecast (every 30 minutes while visible, or 60 in
-  energy saver). Settings resolves the current device's city through
-  BigDataCloud after Windows location consent, caching the name at the same
-  approximate coordinates. No IP fallback is used. BigDataCloud may use
-  anonymous location/IP pairings to improve its geolocation data. Manual city
-  search uses Open-Meteo only when submitted. Turning weather off stops these
-  requests.
+- **AI Provider Usage:** Queries only the local sign-in/session of AI tools you already run (Claude Code, Codex, OpenCode Go, Z.ai GLM Coding Plan, Gemini CLI, Antigravity) while enabled. Credentials remain in memory and are never stored by Kirlo.
+- **Weather:** When enabled, sends approximate coordinates or a manually searched city to [Open-Meteo](https://open-meteo.com/) (location search via [GeoNames](https://www.geonames.org/), CC BY 4.0) and uses [BigDataCloud](https://www.bigdatacloud.com/docs/free-api/free-reverse-geocode-to-city-api) only when Windows location consent is granted for automatic city naming. Turning weather off stops all requests.
+- **Updates:** Automatic update checks can be toggled off in **Settings → System**.
 
-Weather data: [Open-Meteo](https://open-meteo.com/) · location search:
-[GeoNames](https://www.geonames.org/) via Open-Meteo ·
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-Temperatures are rounded and hourly values grouped for display.
-Automatic city names: [BigDataCloud](https://www.bigdatacloud.com/docs/free-api/free-reverse-geocode-to-city-api).
+---
 
-Details: [muelle.crafter.run/privacy](https://muelle.crafter.run/privacy).
+## 🙏 Credits & License
+
+- **Upstream Foundation:** Forked from **[Muelle](https://github.com/crafter-station/Muelle)** by **[crafter-station](https://github.com/crafter-station)** and all Muelle contributors. Huge thanks to the Muelle team for creating the original native Windows dock architecture, Genie effect, mascot system, and core shell crates.
+- **Weather Icons:** Vector weather glyphs by **[Bas Milius — Meteocons](https://github.com/basmilius/weather-icons)** (MIT License).
+- **License:** Distributed under the **[MIT License](LICENSE)**, matching upstream Muelle.

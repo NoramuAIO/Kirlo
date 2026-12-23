@@ -65,6 +65,74 @@ impl PopupAnchor {
         }
     }
 
+    /// Anchors a popup flush to the top edge of `screen` (used when Menu Bar is hidden/closed).
+    #[must_use]
+    pub const fn from_screen_top(screen: RECT, align_end: bool) -> Self {
+        Self {
+            screen,
+            anchor: RECT {
+                left: screen.left,
+                top: screen.top,
+                right: screen.right,
+                bottom: screen.top,
+            },
+            edge: PopupEdge::Below,
+            align_end,
+        }
+    }
+
+    /// Anchors a popup flush to the chosen Dock screen edge (Bottom/Left/Right) when
+    /// the Dock is hidden/closed, avoiding any phantom Dock gap.
+    #[must_use]
+    pub const fn from_screen_edge(screen: RECT, dock_edge: DockEdge, align_end: bool) -> Self {
+        let (anchor, edge) = match dock_edge {
+            DockEdge::Bottom => (
+                RECT {
+                    left: screen.left,
+                    top: screen.bottom,
+                    right: screen.right,
+                    bottom: screen.bottom,
+                },
+                PopupEdge::Above,
+            ),
+            DockEdge::Left => (
+                RECT {
+                    left: screen.left,
+                    top: screen.top,
+                    right: screen.left,
+                    bottom: screen.bottom,
+                },
+                PopupEdge::RightOf,
+            ),
+            DockEdge::Right => (
+                RECT {
+                    left: screen.right,
+                    top: screen.top,
+                    right: screen.right,
+                    bottom: screen.bottom,
+                },
+                PopupEdge::LeftOf,
+            ),
+        };
+        Self {
+            screen,
+            anchor,
+            edge,
+            align_end,
+        }
+    }
+
+    /// Returns `true` when this anchor sits flush against a monitor edge (zero-thickness).
+    #[must_use]
+    const fn is_flush_screen_edge(&self) -> bool {
+        match self.edge {
+            PopupEdge::Below => self.anchor.bottom <= self.screen.top,
+            PopupEdge::Above => self.anchor.top >= self.screen.bottom,
+            PopupEdge::RightOf => self.anchor.right <= self.screen.left,
+            PopupEdge::LeftOf => self.anchor.left >= self.screen.right,
+        }
+    }
+
     /// Computes clamped popup bounds on `screen`, respecting `gap` from the trigger and `margin`
     /// from monitor edges so popups never clip off portrait/narrow monitors.
     #[must_use]
@@ -73,6 +141,7 @@ impl PopupAnchor {
         let max_left = (self.screen.right - margin - width).max(min_left);
         let min_top = self.screen.top + margin;
         let max_top = (self.screen.bottom - margin - height).max(min_top);
+        let eff_gap = if self.is_flush_screen_edge() { 0 } else { gap };
 
         let anchor_cx = self.anchor.left + (self.anchor.right - self.anchor.left) / 2;
         let anchor_cy = self.anchor.top + (self.anchor.bottom - self.anchor.top) / 2;
@@ -84,18 +153,32 @@ impl PopupAnchor {
                 } else {
                     anchor_cx - width / 2
                 };
-                (x, self.anchor.bottom + gap)
+                (x, self.anchor.bottom + eff_gap)
             }
             PopupEdge::Above => {
                 let x = if self.align_end {
-                    self.anchor.right - width
+                    self.anchor.right - margin - width
                 } else {
                     anchor_cx - width / 2
                 };
-                (x, self.anchor.top - gap - height)
+                (x, self.anchor.top - eff_gap - height)
             }
-            PopupEdge::RightOf => (self.anchor.right + gap, anchor_cy - height / 2),
-            PopupEdge::LeftOf => (self.anchor.left - gap - width, anchor_cy - height / 2),
+            PopupEdge::RightOf => (
+                self.anchor.right + eff_gap,
+                if self.align_end {
+                    self.screen.bottom - margin - height
+                } else {
+                    anchor_cy - height / 2
+                },
+            ),
+            PopupEdge::LeftOf => (
+                self.anchor.left - eff_gap - width,
+                if self.align_end {
+                    self.screen.bottom - margin - height
+                } else {
+                    anchor_cy - height / 2
+                },
+            ),
         };
 
         let left = raw_left.clamp(min_left, max_left);
@@ -111,9 +194,10 @@ impl PopupAnchor {
     /// Maximum height available on this side of the anchor inside `screen`.
     #[must_use]
     pub fn max_height(&self, gap: i32, margin: i32) -> i32 {
+        let eff_gap = if self.is_flush_screen_edge() { 0 } else { gap };
         let available = match self.edge {
-            PopupEdge::Below => self.screen.bottom - self.anchor.bottom - gap - margin,
-            PopupEdge::Above => self.anchor.top - self.screen.top - gap - margin,
+            PopupEdge::Below => self.screen.bottom - self.anchor.bottom - eff_gap - margin,
+            PopupEdge::Above => self.anchor.top - self.screen.top - eff_gap - margin,
             PopupEdge::RightOf | PopupEdge::LeftOf => {
                 self.screen.bottom - self.screen.top - 2 * margin
             }
@@ -207,5 +291,18 @@ mod tests {
         assert_eq!(placed.right, portrait.right - 12);
         assert_eq!(placed.top, 36);
         assert_eq!(anchor.max_height(8, 12), 1152);
+    }
+
+    #[test]
+    fn screen_edge_anchors_pin_flush_without_phantom_bar_or_dock_gap() {
+        let top_anchor = PopupAnchor::from_screen_top(screen(), true);
+        let top_placed = top_anchor.place(344, 480, 14, 12);
+        assert_eq!(top_placed.top, 12);
+        assert_eq!(top_placed.right, 1920 - 12);
+
+        let bottom_anchor = PopupAnchor::from_screen_edge(screen(), DockEdge::Bottom, true);
+        let bottom_placed = bottom_anchor.place(344, 480, 14, 12);
+        assert_eq!(bottom_placed.bottom, 1080 - 12);
+        assert_eq!(bottom_placed.right, 1920 - 12);
     }
 }

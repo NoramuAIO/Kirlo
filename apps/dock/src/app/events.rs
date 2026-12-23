@@ -35,10 +35,10 @@ use super::{
     HSHELL_WINDOWDESTROYED, LAST_FRONT, LEAVE_TIMER, MASCOT_TIMER, MENU_BAR_START, Outside,
     PBT_APMPOWERSTATUSCHANGE, PBT_APMRESUMEAUTOMATIC, PBT_POWERSETTINGCHANGE, PINS_CHANGED,
     PINS_DELAY_MS, PINS_TIMER, PREVIEW_TIMER, REFRESH_DELAY_MS, REFRESH_TIMER, SHELL_HOOK,
-    SPI_SETWORKAREA, SPRING_TIMER, SWITCHER_TIMER, SYNC_DELAY_MS, SYNC_TIMER, TASKBAR_CREATED,
-    TASKBAR_DELAY_MS, TASKBAR_PREFS_CHANGED, TASKBAR_TAKEN, TASKBAR_TIMER, TRIM_TIMER,
-    UPDATE_TIMER, WELCOME_TIMER, WIN_SHORTCUT_KEY, WIN_TAB_KEY, WM_MOUSELEAVE, WM_POWERBROADCAST,
-    app_busy,
+    SPI_SETWORKAREA, SPRING_TIMER, START_APPS_CHANGED, START_APPS_DELAY_MS, START_APPS_TIMER,
+    SWITCHER_TIMER, SYNC_DELAY_MS, SYNC_TIMER, TASKBAR_CREATED, TASKBAR_DELAY_MS,
+    TASKBAR_PREFS_CHANGED, TASKBAR_TAKEN, TASKBAR_TIMER, TRIM_TIMER, UPDATE_TIMER, WELCOME_TIMER,
+    WIN_SHORTCUT_KEY, WIN_TAB_KEY, WM_MOUSELEAVE, WM_POWERBROADCAST, app_busy,
     feedback::query_bin_in_background,
     lifecycle::{is_tracked, main_window},
     with_app, with_app_then,
@@ -149,8 +149,8 @@ pub fn menu_bar_clicked(x: f32, y: f32) {
         let acc_popup = app.config.accessory_widget_on_click
             && app.detailed.accessories.open_widget_on_click
             && app.detailed.menubar.accessory_click_opens_widget;
-        let ai_detailed_bar =
-            app.config.ai_usage && app.config.ai_usage_detail_mode.detailed_for_menu_bar();
+        let ai_detailed_bar = app.config.ai_usage
+            && app.config.ai_usage_menu_bar_style == muelle_config::AiUsageStyle::Detailed;
         if let Some(bar) = &mut app.menubar {
             if let Some(anchor) = bar.input_switcher_anchor(x, y) {
                 bar.dismiss_island(&app.gfx)?;
@@ -244,7 +244,7 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
     with_app_then("barra superior en otra pantalla", |app| {
         app.start_menu = None;
         let _ = app.hide_if_unused();
-        let menu_open = app.menu_open;
+        let bar_held = app.menu_bar_held_open();
         let custom_nc = app.config.menu_bar_notification_center;
         let custom_wt = app.win_tab_active();
         let custom_cc = app.config.menu_bar_control_center
@@ -253,8 +253,8 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
         let acc_popup = app.config.accessory_widget_on_click
             && app.detailed.accessories.open_widget_on_click
             && app.detailed.menubar.accessory_click_opens_widget;
-        let ai_detailed_bar =
-            app.config.ai_usage && app.config.ai_usage_detail_mode.detailed_for_menu_bar();
+        let ai_detailed_bar = app.config.ai_usage
+            && app.config.ai_usage_menu_bar_style == muelle_config::AiUsageStyle::Detailed;
         let gfx = app.gfx.clone();
         let primary_devices = app
             .menubar
@@ -351,9 +351,9 @@ pub fn menu_bar_mirror_event(hwnd: HWND, event: crate::menubar::MirrorEvent) -> 
                     bar.release_volume(None)?;
                 }
                 MirrorEvent::PointerMoved(x, y) => bar.pointer_moved(&gfx, x, y)?,
-                MirrorEvent::CheckPointer if !menu_open => bar.check_pointer(&gfx)?,
+                MirrorEvent::CheckPointer if !bar_held => bar.check_pointer(&gfx)?,
                 MirrorEvent::CheckPointer => {}
-                MirrorEvent::IslandHover if !menu_open => bar.island_hover_tick(&gfx)?,
+                MirrorEvent::IslandHover if !bar_held => bar.island_hover_tick(&gfx)?,
                 MirrorEvent::IslandHover => {}
                 MirrorEvent::FinishHide(epoch) => bar.finish_hide(&gfx, epoch)?,
                 MirrorEvent::FinishPanelClose(epoch) => bar.finish_panel_close(&gfx, epoch)?,
@@ -634,6 +634,7 @@ impl App {
         self.menu_open
             || self.control_center.is_some()
             || self.notif_center.is_some()
+            || self.ai_usage_popup.is_some()
             || self.hidden_icons.is_some()
             || self.accessory_widget.is_some()
             || self.task_view.is_some()
@@ -845,10 +846,17 @@ pub(super) unsafe extern "system" fn wndproc(
             }
         }
         DRAG_CANCELLED => {
-            // ReleaseCapture posts this too. A newer press may already
-            // own capture by the time the deferred cancellation runs.
+            // ReleaseCapture posts this too. On a WS_EX_NOACTIVATE dock,
+            // Windows can drop capture before WM_LBUTTONUP during a normal
+            // click over a browser/YouTube window; only cancel active drags,
+            // letting `on_release` / `poll_drag` complete ordinary clicks.
             if unsafe { GetCapture() } != hwnd {
-                with_app("arrastre", App::cancel_drag);
+                with_app("arrastre", |app| {
+                    if app.drag.is_some() {
+                        app.cancel_drag()?;
+                    }
+                    Ok(())
+                });
             }
         }
         WM_TIMER if w.0 == DRAG_TIMER => with_app_then("arrastre", App::poll_drag),
@@ -911,6 +919,14 @@ pub(super) unsafe extern "system" fn wndproc(
         WM_DWMCOLORIZATIONCOLORCHANGED | WM_THEMECHANGED => {
             queue_backdrop_refresh(main_window());
             if hwnd == main_window() {
+                if msg == WM_THEMECHANGED {
+                    with_app("iconos por tema", |app| {
+                        app.icons.invalidate_all();
+                        app.start_icons.clear();
+                        app.start_icons_loading.clear();
+                        Ok(())
+                    });
+                }
                 // Rebind the host sample now without discarding geometry or
                 // closing previews. A real light/glass change is still picked
                 // up by the normal scene keys when Windows finishes settling.
@@ -1116,6 +1132,18 @@ pub(super) unsafe extern "system" fn wndproc(
             }
             with_app("configs detallados", App::detailed_configs_changed);
         }
+        START_APPS_CHANGED => unsafe {
+            let _ = SetTimer(Some(hwnd), START_APPS_TIMER, START_APPS_DELAY_MS, None);
+        },
+        WM_TIMER if w.0 == START_APPS_TIMER => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), START_APPS_TIMER);
+            }
+            with_app(
+                "actualización de aplicaciones",
+                App::on_start_apps_fs_changed,
+            );
+        }
         WM_TIMER if w.0 == crate::notification_center::FOCUS_TIMER => {
             with_app("temporizador de enfoque", App::focus_timer_tick)
         }
@@ -1138,6 +1166,9 @@ pub(super) unsafe extern "system" fn wndproc(
         WM_WTSSESSION_CHANGE if w.0 == WTS_SESSION_UNLOCK as usize => {
             muelle_shell::winkey::reset_state();
             with_app("desbloqueo", |app| {
+                if let Some(hook) = &app.winkey_hook {
+                    hook.refresh();
+                }
                 app.companion_locked(false);
                 app.weather_locked(false);
                 app.dock_clock_locked(false);
@@ -1394,7 +1425,7 @@ impl App {
             .is_some_and(|p| !hwnd_contains_point(p.hwnd(), pt))
             && !on_weather_card
         {
-            self.weather.popup = None;
+            self.close_weather_popup();
         }
 
         if self
@@ -1480,6 +1511,9 @@ impl App {
         {
             self.alt_tab = None;
             muelle_shell::winkey::set_alt_tab_active(false);
+            self.switching = false;
+            let _ = self.stop_following();
+            let _ = self.hide_if_unused();
         }
 
         Ok(())
@@ -1602,6 +1636,7 @@ mod backdrop_tests {
             BREAK_TIMER,
             WELCOME_TIMER,
             CONFIGS_TIMER,
+            START_APPS_TIMER,
             super::super::clock_widget::TIMER,
             crate::notification_center::FOCUS_TIMER,
             crate::toast_notifications::TICK_TIMER,

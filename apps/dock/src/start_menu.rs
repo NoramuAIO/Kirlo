@@ -44,7 +44,7 @@ use windows::{
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
                 HWND_TOPMOST, IDC_ARROW, LoadCursorW, MA_ACTIVATE, PostMessageW, RegisterClassW,
-                SW_SHOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos,
+                SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
                 ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
                 WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE,
                 WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSW,
@@ -94,6 +94,8 @@ pub struct StartMenuConfig {
     pub show_search: bool,
     pub show_pinned: bool,
     pub pinned_scroll: bool,
+    pub pinned_rows: u8,
+    pub pinned_top: bool,
     pub pinned_max: u32,
     pub show_footer: bool,
     pub category_show_all: bool,
@@ -117,6 +119,8 @@ impl Default for StartMenuConfig {
             show_search: true,
             show_pinned: true,
             pinned_scroll: true,
+            pinned_rows: 2,
+            pinned_top: true,
             pinned_max: 0,
             show_footer: true,
             category_show_all: false,
@@ -142,6 +146,8 @@ impl From<&Config> for StartMenuConfig {
             show_search: config.start_menu_show_search,
             show_pinned: config.start_menu_show_pinned,
             pinned_scroll: config.start_menu_pinned_scroll,
+            pinned_rows: config.start_menu_pinned_rows.clamp(1, 4),
+            pinned_top: config.start_menu_pinned_top,
             pinned_max: config.start_menu_pinned_max,
             show_footer: config.start_menu_show_footer,
             category_show_all: config.start_menu_category_show_all,
@@ -196,6 +202,7 @@ pub enum StartAction {
     ClearSearch,
     SwitchLayout(ConfigLayout),
     OpenCategory(CategoryKey),
+    OpenAccount,
     OpenSettings,
     TogglePowerMenu,
     ExecutePower(PowerAction),
@@ -355,46 +362,134 @@ impl StartLayout {
             rect
         });
 
+        let footer_h = if cfg.show_footer { px(52.0) } else { px(12.0) };
+        let footer = cfg.show_footer.then(|| {
+            let fy = h - footer_h;
+            let btn_side = px(32.0);
+            let by = fy + (footer_h - btn_side) / 2.0;
+            let power_x = w - pad - btn_side;
+            let settings_x = power_x - px(8.0) - btn_side;
+            let account_w = (settings_x - pad - px(10.0)).max(px(90.0));
+            hits.push(HitZone {
+                rect: rect_f(pad - px(6.0), fy + px(7.0), account_w, footer_h - px(14.0)),
+                action: StartAction::OpenAccount,
+                zone: ScrollZone::Fixed,
+            });
+            hits.push(HitZone {
+                rect: rect_f(settings_x, by, btn_side, btn_side),
+                action: StartAction::OpenSettings,
+                zone: ScrollZone::Fixed,
+            });
+            hits.push(HitZone {
+                rect: rect_f(power_x, by, btn_side, btn_side),
+                action: StartAction::TogglePowerMenu,
+                zone: ScrollZone::Fixed,
+            });
+            rect_f(0.0, fy, w, footer_h)
+        });
+
         let show_pinned_now = cfg.show_pinned && !searching && !pinned.is_empty();
-        let pinned_top = y;
-        let mut pinned_tiles = Vec::new();
-        let mut pinned_scroll_max = 0.0;
-        let pinned_viewport = if show_pinned_now {
-            y += px(24.0); // Pinned heading
+        let header_h = px(28.0);
+        let tile_h_pinned = px(74.0);
+        let pinned_heading_h = px(24.0);
+        let pinned_gap = px(12.0);
+        let min_main_vp_h = px(148.0);
+
+        let (pinned_count, pinned_shown_rows, pinned_total_rows) = if show_pinned_now {
             let count = if cfg.pinned_max == 0 {
                 pinned.len()
             } else {
                 pinned.len().min(cfg.pinned_max as usize)
             };
-            let inner_w = w - 2.0 * pad;
-            let tile_w = inner_w / columns as f32;
-            let tile_h = px(74.0);
             let total_rows = count.div_ceil(columns).max(1);
-            let shown_rows = if cfg.pinned_scroll { 1 } else { total_rows };
-            let vp_h = shown_rows as f32 * tile_h;
-            let vp = rect_f(pad, y, inner_w, vp_h);
-            pinned_scroll_max = (total_rows as f32 * tile_h - vp_h).max(0.0);
-            for (i, app) in pinned.iter().take(count).enumerate() {
-                let col = i % columns;
-                let row = i / columns;
-                let r = rect_f(col as f32 * tile_w, row as f32 * tile_h, tile_w, tile_h);
-                hits.push(HitZone {
-                    rect: r,
-                    action: StartAction::Launch(app.id.clone()),
-                    zone: ScrollZone::Pinned,
-                });
-                pinned_tiles.push((app.clone(), r));
-            }
-            y += vp_h + px(12.0);
-            Some(vp)
+            let avail_for_pinned = (h
+                - footer_h
+                - y
+                - header_h
+                - px(8.0)
+                - min_main_vp_h
+                - pinned_heading_h
+                - pinned_gap
+                - px(6.0))
+            .max(tile_h_pinned);
+            let max_safe_rows = ((avail_for_pinned / tile_h_pinned).floor() as usize).clamp(1, 4);
+            let requested_rows = if cfg.pinned_scroll {
+                (cfg.pinned_rows as usize).clamp(1, 4)
+            } else {
+                total_rows
+            };
+            let shown_rows = requested_rows.min(max_safe_rows).min(total_rows).max(1);
+            (count, shown_rows, total_rows)
         } else {
-            None
+            (0, 0, 0)
+        };
+        let pinned_block_h = if show_pinned_now {
+            pinned_heading_h + pinned_shown_rows as f32 * tile_h_pinned + pinned_gap
+        } else {
+            0.0
         };
 
-        let section_top = y;
-        let header_h = px(28.0);
-        // Layout mode toggle buttons on right of "All apps" header
-        if !searching {
+        let mut pinned_tiles = Vec::new();
+        let mut pinned_scroll_max = 0.0;
+        let pinned_top: f32;
+        let pinned_viewport: Option<RECT>;
+        let section_top: f32;
+        let vp_top: f32;
+        let vp_h: f32;
+
+        if cfg.pinned_top || !show_pinned_now {
+            pinned_top = y;
+            pinned_viewport = if show_pinned_now {
+                y += pinned_heading_h;
+                let inner_w = w - 2.0 * pad;
+                let tile_w = inner_w / columns as f32;
+                let vp_h_pin = pinned_shown_rows as f32 * tile_h_pinned;
+                let vp = rect_f(pad, y, inner_w, vp_h_pin);
+                pinned_scroll_max = (pinned_total_rows as f32 * tile_h_pinned - vp_h_pin).max(0.0);
+                for (i, app) in pinned.iter().take(pinned_count).enumerate() {
+                    let col = i % columns;
+                    let row = i / columns;
+                    let r = rect_f(
+                        col as f32 * tile_w,
+                        row as f32 * tile_h_pinned,
+                        tile_w,
+                        tile_h_pinned,
+                    );
+                    hits.push(HitZone {
+                        rect: r,
+                        action: StartAction::Launch(app.id.clone()),
+                        zone: ScrollZone::Pinned,
+                    });
+                    pinned_tiles.push((app.clone(), r));
+                }
+                y += vp_h_pin + pinned_gap;
+                Some(vp)
+            } else {
+                None
+            };
+            section_top = y;
+            if !searching {
+                let pill_w = px(78.0);
+                let pill_h = px(24.0);
+                let cat_x = w - pad - pill_w;
+                let grid_x = cat_x - px(6.0) - pill_w;
+                let py = y + (header_h - pill_h) / 2.0;
+                hits.push(HitZone {
+                    rect: rect_f(grid_x, py, pill_w, pill_h),
+                    action: StartAction::SwitchLayout(ConfigLayout::Grid),
+                    zone: ScrollZone::Fixed,
+                });
+                hits.push(HitZone {
+                    rect: rect_f(cat_x, py, pill_w, pill_h),
+                    action: StartAction::SwitchLayout(ConfigLayout::Categories),
+                    zone: ScrollZone::Fixed,
+                });
+            }
+            y += header_h + px(8.0);
+            vp_top = y;
+            vp_h = (h - footer_h - vp_top - px(6.0)).max(px(80.0));
+        } else {
+            section_top = y;
             let pill_w = px(78.0);
             let pill_h = px(24.0);
             let cat_x = w - pad - pill_w;
@@ -410,31 +505,35 @@ impl StartLayout {
                 action: StartAction::SwitchLayout(ConfigLayout::Categories),
                 zone: ScrollZone::Fixed,
             });
+            y += header_h + px(8.0);
+            vp_top = y;
+            vp_h = (h - footer_h - vp_top - pinned_block_h - px(6.0)).max(px(80.0));
+            pinned_top = vp_top + vp_h + px(8.0);
+            let pin_y = pinned_top + pinned_heading_h;
+            let inner_w = w - 2.0 * pad;
+            let tile_w = inner_w / columns as f32;
+            let vp_h_pin = pinned_shown_rows as f32 * tile_h_pinned;
+            let vp = rect_f(pad, pin_y, inner_w, vp_h_pin);
+            pinned_scroll_max = (pinned_total_rows as f32 * tile_h_pinned - vp_h_pin).max(0.0);
+            for (i, app) in pinned.iter().take(pinned_count).enumerate() {
+                let col = i % columns;
+                let row = i / columns;
+                let r = rect_f(
+                    col as f32 * tile_w,
+                    row as f32 * tile_h_pinned,
+                    tile_w,
+                    tile_h_pinned,
+                );
+                hits.push(HitZone {
+                    rect: r,
+                    action: StartAction::Launch(app.id.clone()),
+                    zone: ScrollZone::Pinned,
+                });
+                pinned_tiles.push((app.clone(), r));
+            }
+            pinned_viewport = Some(vp);
         }
-        y += header_h + px(8.0);
 
-        let footer_h = if cfg.show_footer { px(52.0) } else { px(12.0) };
-        let footer = cfg.show_footer.then(|| {
-            let fy = h - footer_h;
-            let btn_side = px(32.0);
-            let by = fy + (footer_h - btn_side) / 2.0;
-            let power_x = w - pad - btn_side;
-            let settings_x = power_x - px(8.0) - btn_side;
-            hits.push(HitZone {
-                rect: rect_f(settings_x, by, btn_side, btn_side),
-                action: StartAction::OpenSettings,
-                zone: ScrollZone::Fixed,
-            });
-            hits.push(HitZone {
-                rect: rect_f(power_x, by, btn_side, btn_side),
-                action: StartAction::TogglePowerMenu,
-                zone: ScrollZone::Fixed,
-            });
-            rect_f(0.0, fy, w, footer_h)
-        });
-
-        let vp_top = y;
-        let vp_h = (h - footer_h - vp_top - px(6.0)).max(px(80.0));
         let viewport = rect_f(pad, vp_top, w - 2.0 * pad, vp_h);
         let inner_w = (viewport.right - viewport.left) as f32;
 
@@ -679,6 +778,7 @@ pub struct StartMenu {
     pinned_boost: HashSet<String>,
     loading_icons: HashSet<String>,
     query: String,
+    query_selected_all: bool,
     search_focused: bool,
     scroll_offset: f32,
     scroll_visual: Option<ContainerVisual>,
@@ -772,6 +872,7 @@ impl StartMenu {
             pinned_boost,
             loading_icons: HashSet::new(),
             query: String::new(),
+            query_selected_all: false,
             search_focused,
             scroll_offset: 0.0,
             scroll_visual: None,
@@ -806,10 +907,23 @@ impl StartMenu {
 
     fn show(&self) {
         muelle_shell::launcher::allow_foreground();
-        // SAFETY: Activates Start window so typing filters immediately while keeping Dock clickable.
+        // SAFETY: Raises Start Menu above fullscreen apps and activates it reliably
+        // via thread-input attach so keyboard search works immediately.
         unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
             let _ = ShowWindow(self.hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(self.hwnd);
+        }
+        let _ = muelle_shell::launcher::focus_own_window(self.hwnd);
+        // SAFETY: Live top-level Start window on our UI thread.
+        unsafe {
             let _ = SetFocus(Some(self.hwnd));
         }
         crate::cursor::refresh(self.hwnd);
@@ -905,6 +1019,9 @@ impl StartMenu {
         else {
             return None;
         };
+        if id.to_ascii_lowercase().starts_with("ms-settings:") {
+            return None;
+        }
         let entry = self
             .catalog
             .iter()
@@ -1006,13 +1123,22 @@ impl StartMenu {
     pub fn rebuild(&mut self, gfx: &Gfx) -> Result<()> {
         let searching = !self.query.trim().is_empty();
         let pinned_entries = resolve_pinned(&self.pinned_ids, &self.catalog, &self.pinned_names);
-        let filtered = filter_and_rank_apps(
+        let mut filtered = filter_and_rank_apps(
             &self.catalog,
             &self.query,
             &self.usage_scores,
             &self.pinned_boost,
             self.cfg.prioritize_frequent,
         );
+        let settings_matches = if searching {
+            let prefer_tr = strings::text().start_pinned.contains("Sabit");
+            apps::search_windows_settings(&self.query, prefer_tr)
+        } else {
+            Vec::new()
+        };
+        for item in &settings_matches {
+            filtered.push(item);
+        }
         let next = StartLayout::compute(
             self.screen,
             self.dock_rect,
@@ -1201,9 +1327,22 @@ impl StartMenu {
         set_zones(self.hwnd, zones);
     }
 
+    pub fn select_all_query(&mut self, gfx: &Gfx) -> Result<()> {
+        if !self.cfg.show_search || self.query.is_empty() {
+            return Ok(());
+        }
+        self.search_focused = true;
+        self.query_selected_all = true;
+        self.rebuild(gfx)
+    }
+
     pub fn push_char(&mut self, gfx: &Gfx, ch: char) -> Result<()> {
         if !self.cfg.show_search || ch.is_control() {
             return Ok(());
+        }
+        if self.query_selected_all {
+            self.query.clear();
+            self.query_selected_all = false;
         }
         if self.query.chars().count() >= 48 {
             return Ok(());
@@ -1216,7 +1355,14 @@ impl StartMenu {
     }
 
     pub fn backspace(&mut self, gfx: &Gfx) -> Result<()> {
-        if !self.cfg.show_search || self.query.pop().is_none() {
+        if !self.cfg.show_search {
+            return Ok(());
+        }
+        if self.query_selected_all {
+            self.query_selected_all = false;
+            return self.clear_search(gfx);
+        }
+        if self.query.pop().is_none() {
             return Ok(());
         }
         self.scroll_offset = 0.0;
@@ -1226,6 +1372,7 @@ impl StartMenu {
 
     pub fn clear_search(&mut self, gfx: &Gfx) -> Result<()> {
         self.search_focused = true;
+        self.query_selected_all = false;
         if self.query.is_empty() {
             self.show();
             return self.rebuild(gfx);
@@ -1550,6 +1697,21 @@ impl StartMenu {
                 self.query.as_str()
             };
             let tb = gfx.text_brush_fitted(text_str, self.scale, 13.0, false, ink, avail)?;
+            if self.query_selected_all && !self.query.is_empty() {
+                let sel_rect = rect_f(
+                    sb.left as f32 + px(38.0),
+                    sb.top as f32 + (bh - tb.height - px(6.0)) * 0.5,
+                    (tb.width + px(6.0)).min(avail + px(6.0)),
+                    tb.height + px(6.0),
+                );
+                let sel_color = Color {
+                    A: 96,
+                    R: accent_rgba.R,
+                    G: accent_rgba.G,
+                    B: accent_rgba.B,
+                };
+                add_rounded_box(c, &layers, sel_rect, px(4.0), sel_color)?;
+            }
             add_sprite(
                 c,
                 &layers,
@@ -2138,7 +2300,7 @@ fn resolve_pinned(
             if seen.insert(found.id.to_lowercase()) {
                 out.push(found.clone());
             }
-        } else if !id.starts_with("group:") {
+        } else if !id.starts_with("group:") && muelle_shell::pins::app_exists(id) {
             let clean = pinned_names
                 .get(id)
                 .map(|s| s.trim().to_owned())
@@ -2148,12 +2310,8 @@ fn resolve_pinned(
                     if !shell_name.trim().is_empty() && !shell_name.eq_ignore_ascii_case(id) {
                         shell_name
                     } else {
-                        id.rsplit(['\\', '/'])
-                            .next()
-                            .unwrap_or(id)
-                            .strip_suffix(".exe")
-                            .unwrap_or(id)
-                            .to_owned()
+                        let file = id.rsplit(['\\', '/']).next().unwrap_or(id);
+                        file.strip_suffix(".exe").unwrap_or(file).to_owned()
                     }
                 });
             if !clean.is_empty() && seen.insert(id.to_lowercase()) {
@@ -2233,6 +2391,12 @@ pub(crate) fn spawn_icon_loader(popup_hwnd: HWND, ids: Vec<String>, side: u32) {
                 COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
             };
 
+            // Initialize COM before `cached_app_icon` so `.lnk` / AppsFolder stamp
+            // resolution matches `IconCache::get()` identically.
+            // SAFETY: Single-threaded COM apartment initialized & uninitialized on this worker.
+            let com_ok = unsafe {
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok()
+            };
             let mut cached = Vec::new();
             let mut uncached = Vec::new();
             for id in ids {
@@ -2241,6 +2405,10 @@ pub(crate) fn spawn_icon_loader(popup_hwnd: HWND, ids: Vec<String>, side: u32) {
                 } else {
                     uncached.push(id);
                 }
+            }
+            if com_ok {
+                // SAFETY: Matches successful CoInitializeEx above.
+                unsafe { CoUninitialize() };
             }
             post_icons_batch(target, source, cached);
             if uncached.is_empty() {
@@ -2410,9 +2578,28 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             return LRESULT(0);
         }
         WM_KEYDOWN => {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{
+                GetKeyState, VK_CONTROL, VK_DELETE, VK_MENU,
+            };
             let vk = w.0 as u16;
+            // Guard against Turkish AltGr (which synthesizes Ctrl+Alt) before checking Ctrl shortcuts.
+            let (ctrl, alt) = unsafe {
+                (
+                    GetKeyState(i32::from(VK_CONTROL.0)) < 0,
+                    GetKeyState(i32::from(VK_MENU.0)) < 0,
+                )
+            };
+            if ctrl && !alt && vk == b'A' as u16 {
+                post(hwnd, 0x2_0000_0000_isize + (KEY_SELECT_ALL as isize));
+                return LRESULT(0);
+            }
+            if ctrl && !alt && vk == VK_BACK.0 {
+                post(hwnd, 0x2_0000_0000_isize + (KEY_CLEAR_ALL as isize));
+                return LRESULT(0);
+            }
             if vk == VK_ESCAPE.0
                 || vk == VK_BACK.0
+                || vk == VK_DELETE.0
                 || vk == VK_RETURN.0
                 || vk == VK_LEFT.0
                 || vk == VK_RIGHT.0
@@ -2446,6 +2633,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     // SAFETY: Standard Win32 default handling for remaining messages.
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
+
+pub(crate) const KEY_SELECT_ALL: u16 = 0xFF01;
+pub(crate) const KEY_CLEAR_ALL: u16 = 0xFF02;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum DecodedEvent {
@@ -2514,19 +2704,60 @@ pub(crate) fn draw_app_tile_entry(
 ) -> Result<()> {
     let px = |v: f32| (v * scale).round();
     let tw = (rect.right - rect.left) as f32;
-    if selected {
-        let sel = Color {
-            A: 55,
+    let inset = px(3.0) as i32;
+    let tile_rect = RECT {
+        left: rect.left + inset,
+        top: rect.top + inset,
+        right: (rect.right - inset).max(rect.left + inset + 1),
+        bottom: (rect.bottom - inset).max(rect.top + inset + 1),
+    };
+    let tile_bg = if selected {
+        Color {
+            A: 72,
+            R: accent_rgba.R,
+            G: accent_rgba.G,
+            B: accent_rgba.B,
+        }
+    } else if matches!(ink, Ink::Dark) {
+        Color {
+            A: 14,
+            R: 20,
+            G: 26,
+            B: 38,
+        }
+    } else {
+        Color {
+            A: 16,
+            R: 255,
+            G: 255,
+            B: 255,
+        }
+    };
+    add_rounded_box(c, layers, tile_rect, px(11.0), tile_bg)?;
+    let icon_s = px(32.0).min(tw - px(12.0));
+    let ix = rect.left as f32 + (tw - icon_s) / 2.0;
+    let iy = rect.top as f32 + px(7.0);
+    if let Some(setting_glyph) = apps::windows_setting_glyph(&app.id) {
+        let badge_bg = Color {
+            A: 46,
             R: accent_rgba.R,
             G: accent_rgba.G,
             B: accent_rgba.B,
         };
-        add_rounded_box(c, layers, rect, px(12.0), sel)?;
-    }
-    let icon_s = px(32.0).min(tw - px(12.0));
-    let ix = rect.left as f32 + (tw - icon_s) / 2.0;
-    let iy = rect.top as f32 + px(6.0);
-    if let Some(img) = icons.get(&app.id) {
+        add_rounded_box(c, layers, rect_f(ix, iy, icon_s, icon_s), px(9.0), badge_bg)?;
+        let gb = gfx.glyph_brush(&[(setting_glyph, 0.92)], scale, ink)?;
+        add_sprite(
+            c,
+            layers,
+            &gb.brush,
+            (
+                ix + (icon_s - gb.width) / 2.0,
+                iy + (icon_s - gb.height) / 2.0,
+            ),
+            (gb.width, gb.height),
+            0.96,
+        )?;
+    } else if let Some(img) = icons.get(&app.id) {
         let brush = gfx.icon_brush(img, icon_s as u32)?;
         add_sprite(c, layers, &brush, (ix, iy), (icon_s, icon_s), 1.0)?;
     } else {
@@ -2636,7 +2867,7 @@ fn create_hover_pill(
     };
     visual.SetBrush(&c.CreateColorBrushWithColor(color)?)?;
     visual.SetOpacity(0.0)?;
-    layers.InsertAtBottom(&visual)?;
+    layers.InsertAtTop(&visual)?;
     Ok(visual)
 }
 
@@ -2736,6 +2967,8 @@ mod tests {
             show_search: true,
             show_pinned: true,
             pinned_scroll: true,
+            pinned_rows: 2,
+            pinned_top: true,
             pinned_max: 0,
             show_footer: true,
             category_show_all: false,
@@ -2974,6 +3207,7 @@ mod tests {
         let scroll_cfg = StartMenuConfig {
             size: StartMenuSize::Normal,
             pinned_scroll: true,
+            pinned_rows: 1,
             pinned_max: 0,
             ..Default::default()
         };

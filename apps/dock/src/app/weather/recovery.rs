@@ -148,6 +148,7 @@ mod tests {
                 revision: 0,
                 language: muelle_config::Language::Es,
                 temperature_unit: Default::default(),
+                weather_style: Default::default(),
             },
             &Model {
                 degrees: "19°".into(),

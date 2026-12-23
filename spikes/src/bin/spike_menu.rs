@@ -20,6 +20,7 @@ mod mascot;
 mod app {
     // Like spike_mascot, this probe has no live Dock/interactive companion.
     pub(crate) fn companion_poke(_: crate::mascot::companion::Poke) {}
+    pub(crate) fn companion_left() {}
 }
 #[path = "../../../apps/dock/src/menu.rs"]
 mod menu;

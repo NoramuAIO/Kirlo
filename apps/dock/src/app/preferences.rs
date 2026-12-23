@@ -395,30 +395,80 @@ impl App {
         self.refresh()
     }
 
-    /// Removes apps that were uninstalled, so no broken icon stays behind, as
-    /// the Windows taskbar drops them: pinned apps (in groups too) and recent
-    /// apps (issue #25). Returns whether anything changed.
+    /// Removes apps that were uninstalled and auto-migrates versioned app
+    /// upgrades (e.g. `CapCut\Apps\9.7.1\CapCut.exe` -> `9.8.0\CapCut.exe`,
+    /// `Discord\app-1.0.x\Discord.exe`) across both Dock pins/recents and
+    /// Start Menu pins. Returns whether anything changed.
     pub(super) fn prune_missing_apps(&mut self) -> bool {
-        let missing: Vec<String> = self
-            .roster
-            .pinned_apps()
-            .into_iter()
-            .filter(|id| !id.starts_with("shell:AppsFolder\\") && !app_exists(id))
-            .collect();
-        for id in &missing {
-            self.roster.unpin(id);
+        let catalog = self.start_apps.clone().unwrap_or_default();
+        let mut changed = false;
+
+        let pinned_snapshot = self.roster.pinned_apps();
+        for id in pinned_snapshot {
+            if app_exists(&id) {
+                continue;
+            }
+            if let Some(upgraded) = find_upgraded_exe_in_catalog(&id, &catalog) {
+                if self.roster.refine_pin(&id, &upgraded) {
+                    self.icons.invalidate(&upgraded);
+                    self.assets.remove(&id);
+                    changed = true;
+                } else {
+                    self.roster.unpin(&id);
+                    self.assets.remove(&id);
+                    changed = true;
+                }
+            } else {
+                self.roster.unpin(&id);
+                self.assets.remove(&id);
+                changed = true;
+            }
         }
-        let gone: Vec<String> = self
-            .roster
-            .recent()
-            .iter()
-            .filter(|id| !app_exists(id))
-            .cloned()
-            .collect();
-        for id in &gone {
-            self.roster.forget_recent(id);
+
+        let recent_snapshot = self.roster.recent().to_vec();
+        for id in recent_snapshot {
+            if !app_exists(&id) {
+                self.roster.forget_recent(&id);
+                self.assets.remove(&id);
+                changed = true;
+            }
         }
-        !missing.is_empty() || !gone.is_empty()
+
+        // Also migrate or prune dead entries from Start Menu's explicit pin list.
+        if let Some(start_pins) = self.config.start_menu_pinned.as_mut() {
+            let mut updated = Vec::with_capacity(start_pins.len());
+            let mut pins_changed = false;
+            for id in start_pins.iter() {
+                if app_exists(id) {
+                    if !updated.iter().any(|x: &String| x.eq_ignore_ascii_case(id)) {
+                        updated.push(id.clone());
+                    }
+                } else if let Some(upgraded) = find_upgraded_exe_in_catalog(id, &catalog) {
+                    pins_changed = true;
+                    if !updated
+                        .iter()
+                        .any(|x: &String| x.eq_ignore_ascii_case(&upgraded))
+                    {
+                        updated.push(upgraded);
+                    }
+                } else {
+                    pins_changed = true;
+                }
+            }
+            if pins_changed {
+                *start_pins = updated.clone();
+                self.detailed.start.pinned_apps = Some(updated);
+                let _ = muelle_config::update_preferences(
+                    &muelle_config::default_path(),
+                    serde_json::Map::from_iter([(
+                        "startMenuPinned".to_owned(),
+                        serde_json::json!(self.config.start_menu_pinned),
+                    )]),
+                );
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub(super) fn toggle_hiding(&mut self) -> Result<()> {
@@ -488,7 +538,7 @@ impl App {
                 .flatten(),
             right_items,
         };
-        let show_ai_in_bar = self.config.ai_usage && status_loc.ai_usage.is_in_menu_bar();
+        let show_ai_in_bar = self.config.ai_usage;
         if !self.config.menu_bar {
             self.menubar = None;
             if let Some(watch) = &self.media {
@@ -598,6 +648,88 @@ impl App {
             }
             None => Ok(()),
         }
+    }
+}
+
+fn find_upgraded_exe_in_catalog(
+    old_id: &str,
+    catalog: &[muelle_shell::apps::AppEntry],
+) -> Option<String> {
+    if old_id.starts_with("shell:") || old_id.contains("?profile=") {
+        return None;
+    }
+    let old_path = Path::new(old_id);
+    if !old_path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return None;
+    }
+    let file_name = old_path.file_name()?.to_str()?;
+    let old_ancestors: Vec<String> = old_path
+        .parent()
+        .into_iter()
+        .flat_map(Path::ancestors)
+        .filter_map(|p| p.file_name().and_then(|s| s.to_str()))
+        .map(str::to_ascii_lowercase)
+        .collect();
+    // Skip generic launchers that live in many unrelated apps.
+    let lower_name = file_name.to_ascii_lowercase();
+    if matches!(
+        lower_name.as_str(),
+        "update.exe" | "launcher.exe" | "setup.exe" | "uninstall.exe" | "unins000.exe"
+    ) {
+        return None;
+    }
+
+    let mut matches: Vec<&str> = catalog
+        .iter()
+        .filter_map(|entry| {
+            let candidate = entry.id.as_str();
+            if candidate.eq_ignore_ascii_case(old_id) || candidate.starts_with("shell:") {
+                return None;
+            }
+            let cand_path = Path::new(candidate);
+            let cand_name = cand_path.file_name()?.to_str()?;
+            if !cand_name.eq_ignore_ascii_case(file_name) {
+                return None;
+            }
+            // Require at least one non-generic parent directory in common
+            // (e.g. "capcut", "discord", "obs-studio") so we never cross-migrate
+            // two unrelated apps that share an exe name.
+            let shared_root = cand_path
+                .parent()
+                .into_iter()
+                .flat_map(Path::ancestors)
+                .filter_map(|p| p.file_name().and_then(|s| s.to_str()))
+                .map(str::to_ascii_lowercase)
+                .any(|dir| {
+                    !matches!(
+                        dir.as_str(),
+                        "program files"
+                            | "program files (x86)"
+                            | "users"
+                            | "appdata"
+                            | "local"
+                            | "roaming"
+                            | "programs"
+                            | "apps"
+                            | "bin"
+                            | "64bit"
+                            | "32bit"
+                            | "x64"
+                            | "x86"
+                    ) && old_ancestors.contains(&dir)
+                });
+            shared_root.then_some(candidate)
+        })
+        .collect();
+    matches.sort_unstable();
+    matches.dedup();
+    if matches.len() == 1 {
+        Some(matches[0].to_owned())
+    } else {
+        None
     }
 }
 
@@ -833,5 +965,33 @@ mod dock_preferences_tests {
         // Normal keeps the original slide; new installs start with Fast.
         assert_eq!(DockAutoHideSpeed::Normal.omega(), 24.0);
         assert_eq!(DockAutoHideSpeed::default(), DockAutoHideSpeed::Fast);
+    }
+
+    #[test]
+    fn finds_versioned_upgrade_with_shared_app_root_and_rejects_unrelated() {
+        let catalog = vec![
+            muelle_shell::apps::AppEntry {
+                id: r"c:\users\alice\appdata\local\capcut\apps\9.8.0\capcut.exe".into(),
+                name: "CapCut".into(),
+                category: muelle_shell::apps::AppCategory::Creativity,
+            },
+            muelle_shell::apps::AppEntry {
+                id: r"c:\program files\othervendor\foo\app.exe".into(),
+                name: "Other App".into(),
+                category: muelle_shell::apps::AppCategory::Utilities,
+            },
+        ];
+        assert_eq!(
+            find_upgraded_exe_in_catalog(
+                r"c:\users\alice\appdata\local\capcut\apps\9.7.1\capcut.exe",
+                &catalog
+            ),
+            Some(r"c:\users\alice\appdata\local\capcut\apps\9.8.0\capcut.exe".into())
+        );
+        // Unrelated vendor root with same generic filename must not migrate.
+        assert_eq!(
+            find_upgraded_exe_in_catalog(r"c:\program files\myvendor\bar\app.exe", &catalog),
+            None
+        );
     }
 }

@@ -937,21 +937,21 @@ const fn non_zoomed_overlaps_dock(
             visible.right > strip.left
                 && visible.left < strip.right
                 && visible.bottom > strip.top
-                && (visible.bottom >= work.bottom - 16 || visible.bottom >= strip.top)
+                && (visible.bottom >= work.bottom - 16 || visible.bottom >= monitor.bottom - 16)
                 && visible.bottom <= monitor.bottom + 16
         }
         crate::appbar::Edge::Left => {
             visible.bottom > strip.top
                 && visible.top < strip.bottom
                 && visible.left < strip.right
-                && (visible.left <= work.left + 16 || visible.left <= strip.right)
+                && (visible.left <= work.left + 16 || visible.left <= monitor.left + 16)
                 && visible.left >= monitor.left - 16
         }
         crate::appbar::Edge::Right => {
             visible.bottom > strip.top
                 && visible.top < strip.bottom
                 && visible.right > strip.left
-                && (visible.right >= work.right - 16 || visible.right >= strip.left)
+                && (visible.right >= work.right - 16 || visible.right >= monitor.right - 16)
                 && visible.right <= monitor.right + 16
         }
         crate::appbar::Edge::Top => false,
@@ -1662,6 +1662,57 @@ pub fn is_program(path: &str) -> bool {
         && path
             .get(path.len() - 4..)
             .is_some_and(|extension| extension.eq_ignore_ascii_case(".exe"))
+}
+
+/// Returns `true` when `hwnd` belongs specifically to Windows' native Start Menu
+/// (`StartMenuExperienceHost.exe`), used to take over if an elevated fullscreen
+/// app blocked our low-level Win-key hook via UIPI.
+#[must_use]
+pub fn is_native_start_menu(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut pid = 0u32;
+    // SAFETY: Read-only thread/process query on a window handle.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == 0 {
+        return false;
+    }
+    process_image(pid).is_some_and(|image| {
+        let name = image.rsplit(['\\', '/']).next().unwrap_or(&image);
+        let system = image
+            .get(..11)
+            .is_some_and(|root| root.eq_ignore_ascii_case(r"C:\Windows\"));
+        system && name.eq_ignore_ascii_case("StartMenuExperienceHost.exe")
+    })
+}
+
+/// Returns `true` when the foreground window is Windows' lock screen (`LockApp.exe`),
+/// so backdrop recovery can re-sample after unlock (upstream v0.1.48).
+#[must_use]
+pub fn foreground_is_lock_screen() -> bool {
+    // SAFETY: Read-only foreground handle and PID query.
+    let pid = unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        pid
+    };
+    if pid == 0 {
+        return false;
+    }
+    process_image(pid).is_some_and(|image| {
+        let name = image.rsplit(['\\', '/']).next().unwrap_or(&image);
+        let system = image
+            .get(..11)
+            .is_some_and(|root| root.eq_ignore_ascii_case(r"C:\Windows\"));
+        system && name.eq_ignore_ascii_case("LockApp.exe")
+    })
 }
 
 /// The class and program of the window in front, to tell in the log what

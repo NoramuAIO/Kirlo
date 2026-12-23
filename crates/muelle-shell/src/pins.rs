@@ -315,13 +315,19 @@ pub fn canonical_desktop_id(id: &str) -> Option<String> {
     None
 }
 
-fn start_menu_folders() -> Vec<PathBuf> {
+pub(crate) fn start_menu_folders() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(appdata) = env::var_os("APPDATA") {
-        dirs.push(PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs"));
+        let p = PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs");
+        if p.is_dir() {
+            dirs.push(p);
+        }
     }
     if let Some(progdata) = env::var_os("PROGRAMDATA") {
-        dirs.push(PathBuf::from(progdata).join(r"Microsoft\Windows\Start Menu\Programs"));
+        let p = PathBuf::from(progdata).join(r"Microsoft\Windows\Start Menu\Programs");
+        if p.is_dir() {
+            dirs.push(p);
+        }
     }
     dirs
 }
@@ -417,10 +423,21 @@ pub fn app_exists(id: &str) -> bool {
     }
     if id.starts_with("shell:AppsFolder\\") {
         // SAFETY: Only asks the shell whether it can resolve the item.
-        return unsafe {
-            SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(id), None)
+        let exists =
+            unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(id), None) }
+                .is_ok();
+        if !exists {
+            return false;
         }
-        .is_ok();
+        // Win32 AppsFolder entries can outlive an uninstalled app on disk; verify
+        // their fixed-drive target executable actually exists when resolved.
+        if let Some((target, _)) = apps_folder_target(id)
+            && !target.starts_with("shell:")
+            && !target.contains("://")
+        {
+            return app_exists(&target);
+        }
+        return true;
     }
     let path = Path::new(id);
     let Some(root) = id.get(..3).filter(|root| root.ends_with(":\\")) else {
@@ -429,7 +446,20 @@ pub fn app_exists(id: &str) -> bool {
     const DRIVE_FIXED: u32 = 3;
     // SAFETY: Read-only query on a drive root.
     let fixed = unsafe { GetDriveTypeW(&HSTRING::from(root)) } == DRIVE_FIXED;
-    !fixed || path.exists()
+    if fixed && !path.exists() {
+        return false;
+    }
+    // For `.lnk` shortcuts, also verify their fixed-drive target still exists.
+    if crate::tracker::is_shortcut(id)
+        && let Some(target) = link_target(path)
+        && !target.is_empty()
+        && !target.starts_with("shell:")
+        && !target.contains("://")
+        && !target.eq_ignore_ascii_case(id)
+    {
+        return app_exists(&target);
+    }
+    true
 }
 
 pub fn link_target(link: &Path) -> Option<String> {
@@ -574,10 +604,78 @@ unsafe fn take_string(text: PWSTR) -> Option<String> {
     }
 }
 
+fn collect_shortcuts(folder: &Path, depth: u8, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if depth > 0 {
+                collect_shortcuts(&path, depth - 1, out);
+            }
+        } else if crate::tracker::is_shortcut(&path.to_string_lossy()) {
+            out.push(path);
+        }
+    }
+}
+
+/// Expands `%VAR%` tokens in Windows shortcut paths/working directories.
+pub(crate) fn expand_env_vars(raw: &str) -> String {
+    if !raw.contains('%') {
+        return raw.to_owned();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else {
+            out.push('%');
+            out.push_str(after);
+            return out;
+        };
+        let key = &after[..end];
+        if !key.is_empty()
+            && let Some(val) = env::var_os(key)
+        {
+            out.push_str(&val.to_string_lossy());
+        } else {
+            out.push('%');
+            out.push_str(key);
+            out.push('%');
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Returns whether a shortcut carries launch metadata beyond its bare `.exe`
+/// (either command-line arguments OR a custom `WorkingDirectory` different from
+/// the executable's own folder).
+fn link_needs_shortcut(info: &LinkInfo) -> bool {
+    if !info.arguments.is_empty() {
+        return true;
+    }
+    let Some(dir) = info.working_dir.as_deref() else {
+        return false;
+    };
+    let Some(target) = info.target.as_deref() else {
+        return true;
+    };
+    let expanded = expand_env_vars(dir);
+    let default_parent = Path::new(target)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned());
+    default_parent.is_none_or(|p| !p.eq_ignore_ascii_case(expanded.trim_end_matches('\\')))
+}
+
 /// The shortcut to open `id` with, when one carries more than the program:
-/// `wscript.exe "script.vbs"`, a browser profile, a web app. Searched among
-/// the shortcuts Muelle keeps and those pinned to the Windows taskbar, only
-/// when the app is opened, never on the dock's thread.
+/// `wscript.exe "script.vbs"`, a browser profile, a web app, or a custom
+/// `WorkingDirectory` (e.g. OBS Studio, Epic Games Launcher). Searched among
+/// Muelle's kept shortcuts, taskbar pins, and Start Menu Programs folders,
+/// only when the app is opened, never on the dock's thread.
 ///
 /// Requires COM to be initialized on the calling thread.
 #[must_use]
@@ -588,16 +686,23 @@ pub fn launch_target(id: &str) -> Option<String> {
     {
         return None;
     }
-    [kept_folder(), taskbar_folder()]
+    let norm_id = normalize_id(id);
+    let mut links = Vec::new();
+    for folder in [kept_folder(), taskbar_folder()].into_iter().flatten() {
+        collect_shortcuts(&folder, 0, &mut links);
+    }
+    for folder in start_menu_folders() {
+        collect_shortcuts(&folder, 4, &mut links);
+    }
+    links
         .into_iter()
-        .flatten()
-        .filter_map(|folder| fs::read_dir(folder).ok())
-        .flatten()
-        .filter_map(|entry| Some(entry.ok()?.path()))
-        .filter(|link| crate::tracker::is_shortcut(&link.to_string_lossy()))
         .find(|link| {
-            read_link(link).is_some_and(|(target, arguments)| {
-                !arguments.is_empty() && target.is_some_and(|target| normalize_id(&target) == id)
+            read_link_full(link).is_some_and(|info| {
+                link_needs_shortcut(&info)
+                    && info
+                        .target
+                        .as_deref()
+                        .is_some_and(|target| normalize_id(target) == norm_id)
             })
         })
         .map(|link| link.to_string_lossy().into_owned())
@@ -665,7 +770,7 @@ pub fn kept_shortcut_for(id: &str) -> Option<String> {
 /// elsewhere (the desktop, Downloads), as the taskbar keeps `User Pinned`:
 /// the pin keeps working if the original is moved or deleted.
 fn kept_folder() -> Option<PathBuf> {
-    Some(PathBuf::from(env::var_os("APPDATA")?).join("Muelle\\Pins"))
+    Some(PathBuf::from(env::var_os("APPDATA")?).join("Kirlo\\Pins"))
 }
 
 fn taskbar_folder() -> Option<PathBuf> {
@@ -686,9 +791,9 @@ pub fn keep_shortcut(link: &Path) -> Option<String> {
     if crate::browser_profiles::is_profile(&id) {
         return Some(id);
     }
-    let (_, arguments) = read_link(link)?;
+    let info = read_link_full(link)?;
     let is_link = crate::tracker::is_shortcut(&id);
-    if !is_link && arguments.is_empty() {
+    if !is_link && !link_needs_shortcut(&info) {
         return Some(id);
     }
     let folder = kept_folder()?;
@@ -761,9 +866,16 @@ fn same_path(a: &Path, b: &Path) -> bool {
     a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
 }
 
-/// The program a shortcut opens (`None` when it points at no file, such as
-/// a Control Panel item) and its arguments.
-fn read_link(link: &Path) -> Option<(Option<String>, String)> {
+/// Full metadata read from a Windows `.lnk` shortcut via `IShellLinkW`.
+pub(crate) struct LinkInfo {
+    pub target: Option<String>,
+    pub arguments: String,
+    pub working_dir: Option<String>,
+    pub icon_location: Option<(String, i32)>,
+}
+
+/// Reads target, arguments, working directory, and custom icon location from a `.lnk`.
+pub(crate) fn read_link_full(link: &Path) -> Option<LinkInfo> {
     // SAFETY: COM calls use buffers and strings that remain alive for the duration of each call.
     unsafe {
         let shell_link: IShellLinkW =
@@ -788,8 +900,42 @@ fn read_link(link: &Path) -> Option<(Option<String>, String)> {
         let arguments = shell_link
             .GetArguments(&mut arguments)
             .map_or_else(|_| String::new(), |()| text(&arguments));
-        Some((target, arguments.trim().to_owned()))
+        let mut dir_buf = [0u16; 1024];
+        let working_dir = shell_link
+            .GetWorkingDirectory(&mut dir_buf)
+            .ok()
+            .map(|()| text(&dir_buf).trim().to_owned())
+            .filter(|dir| !dir.is_empty());
+        let mut icon_buf = [0u16; 1024];
+        let mut icon_index = 0i32;
+        let icon_location = shell_link
+            .GetIconLocation(&mut icon_buf, &mut icon_index)
+            .ok()
+            .map(|()| text(&icon_buf).trim().to_owned())
+            .filter(|loc| !loc.is_empty())
+            .map(|loc| (expand_env_vars(&loc), icon_index));
+        Some(LinkInfo {
+            target,
+            arguments: arguments.trim().to_owned(),
+            working_dir,
+            icon_location,
+        })
     }
+}
+
+/// Returns the expanded `WorkingDirectory` of a `.lnk` shortcut if it points
+/// to an existing directory on disk.
+pub(crate) fn link_working_dir(link: &Path) -> Option<String> {
+    let dir = read_link_full(link)?.working_dir?;
+    let expanded = expand_env_vars(&dir);
+    Path::new(&expanded).is_dir().then_some(expanded)
+}
+
+/// The program a shortcut opens (`None` when it points at no file, such as
+/// a Control Panel item) and its arguments.
+fn read_link(link: &Path) -> Option<(Option<String>, String)> {
+    let info = read_link_full(link)?;
+    Some((info.target, info.arguments))
 }
 
 pub(crate) fn strip_apps_folder(id: &str) -> Option<&str> {
@@ -1105,5 +1251,14 @@ mod tests {
             split_known_folder_token("{6D809377-6AF0-444B-8957-A3773F02200E}"),
             None
         );
+    }
+
+    #[test]
+    fn expand_env_vars_expands_known_and_preserves_unknown() {
+        let expanded = expand_env_vars(r"%WINDIR%\System32\%MUELLE_UNSET_TEST_VAR%");
+        let windir = env::var("WINDIR").unwrap_or_default();
+        assert!(expanded.starts_with(&windir));
+        assert!(expanded.ends_with(r"\System32\%MUELLE_UNSET_TEST_VAR%"));
+        assert_eq!(expand_env_vars(r"C:\plain\path"), r"C:\plain\path");
     }
 }

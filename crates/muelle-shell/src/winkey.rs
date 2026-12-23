@@ -2,11 +2,22 @@
 //! bare Start-key taps to toggle Muelle's custom Start menu while preserving all
 //! `Win+<key>` system shortcuts (`Win+E`, `Win+R`, `Win+Tab`, `Win+Shift+S`, ...).
 
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU16, AtomicU32, Ordering};
+use std::{
+    sync::{
+        atomic::{AtomicBool, AtomicIsize, AtomicU16, AtomicU32, Ordering},
+        mpsc,
+    },
+    thread::{self, JoinHandle},
+};
 
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-    System::LibraryLoader::GetModuleHandleW,
+    System::{
+        LibraryLoader::GetModuleHandleW,
+        Threading::{
+            GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+        },
+    },
     UI::{
         Input::KeyboardAndMouse::{
             GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
@@ -15,15 +26,20 @@ use windows::Win32::{
             VK_N, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RWIN, VK_S, VK_SHIFT, VK_TAB, VK_UP, VK_V,
         },
         WindowsAndMessaging::{
-            CallNextHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_INJECTED,
-            PostMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN,
-            WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+            CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
+            LLKHF_ALTDOWN, LLKHF_INJECTED, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW,
+            PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+            WH_KEYBOARD_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
         },
     },
 };
 
 /// Unassigned virtual key injected to mask a bare `Win` release from Explorer's Start trigger.
 const VK_MASK_UNASSIGNED: u16 = 0xE8;
+/// Magic `dwExtraInfo` tag identifying synthetic keystrokes emitted by Kirlo itself.
+const KIRLO_INJECTED_TAG: usize = 0x4B49_524C;
+/// Internal message sent to the dedicated hook thread to reclaim top hook-chain priority.
+const HOOK_REFRESH_MSG: u32 = WM_APP + 0x51;
 
 pub const ALT_TAB_STEP: usize = 1;
 pub const ALT_TAB_NAV: usize = 2;
@@ -245,11 +261,26 @@ impl WinKeyTracker {
         if vk == VK_LWIN.0 || vk == VK_RWIN.0 {
             let is_left = vk == VK_LWIN.0;
             if is_down {
-                // Heal stale Win state left behind by Win+L, UAC, or elevated windows.
-                if is_left && !physical_rwin_down {
-                    self.rwin_down = false;
-                } else if !is_left && !physical_lwin_down {
-                    self.lwin_down = false;
+                // Heal stale Win state left behind by Win+L, UAC, fullscreen focus
+                // shifts, or elevated windows whose key-up bypassed the hook.
+                if is_left {
+                    if !physical_rwin_down {
+                        self.rwin_down = false;
+                    }
+                    // On a genuine fresh press inside WH_KEYBOARD_LL, GetAsyncKeyState
+                    // has not yet latched LWIN as down, whereas key-repeat has it down.
+                    if self.lwin_down && !physical_lwin_down {
+                        self.lwin_down = false;
+                        self.combo_used = false;
+                    }
+                } else {
+                    if !physical_lwin_down {
+                        self.lwin_down = false;
+                    }
+                    if self.rwin_down && !physical_rwin_down {
+                        self.rwin_down = false;
+                        self.combo_used = false;
+                    }
                 }
                 let was_down = self.any_win_down();
                 if is_left {
@@ -347,35 +378,108 @@ pub fn set_enabled(enabled: bool) {
     }
 }
 
-/// Owned `WH_KEYBOARD_LL` registration; unhooks cleanly on drop.
+/// Owned `WH_KEYBOARD_LL` registration running on a dedicated, high-priority,
+/// non-EcoQoS message thread so fullscreen GPU/CPU load or main-UI EcoQoS never
+/// triggers `LowLevelHooksTimeout` or drops bare Windows-key presses.
 pub struct WinkeyHook {
-    hook: HHOOK,
+    thread_id: u32,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl WinkeyHook {
-    /// Installs the Windows-key hook on the current UI message-loop thread.
+    /// Installs the Windows-key hook on a dedicated high-priority hook thread.
     #[must_use]
     pub fn install(target: HWND, toggle_msg: u32, enabled: bool) -> Option<Self> {
         TARGET_HWND.store(target.0 as isize, Ordering::Release);
         TOGGLE_MSG.store(toggle_msg, Ordering::Release);
         set_enabled(enabled);
-        // SAFETY: Registers a low-level keyboard hook processed by the UI message loop.
-        let hook = unsafe {
-            let module = GetModuleHandleW(None).ok().map(Into::into);
-            SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), module, 0).ok()?
-        };
-        HOOK_HANDLE.store(hook.0 as isize, Ordering::Release);
-        Some(Self { hook })
+
+        let (tx, rx) = mpsc::sync_channel::<Option<u32>>(1);
+        let worker = thread::Builder::new()
+            .name("kirlo-winkey-hook".into())
+            .spawn(move || {
+                // Keep the hook thread out of EcoQoS and at highest normal priority so
+                // Windows never times out or silently unhooks us during fullscreen games.
+                crate::power::set_thread_efficiency(false);
+                // SAFETY: Configures priority & message queue on this dedicated worker thread.
+                unsafe {
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+                    let mut msg = MSG::default();
+                    let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                    let tid = GetCurrentThreadId();
+                    let module = GetModuleHandleW(None).ok().map(Into::into);
+                    let Ok(mut hook) =
+                        SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), module, 0)
+                    else {
+                        let _ = tx.send(None);
+                        return;
+                    };
+                    HOOK_HANDLE.store(hook.0 as isize, Ordering::Release);
+                    let _ = tx.send(Some(tid));
+
+                    while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                        if msg.hwnd.0.is_null() && msg.message == HOOK_REFRESH_MSG {
+                            let _ = UnhookWindowsHookEx(hook);
+                            let module = GetModuleHandleW(None).ok().map(Into::into);
+                            if let Ok(fresh) = SetWindowsHookExW(
+                                WH_KEYBOARD_LL,
+                                Some(low_level_keyboard_proc),
+                                module,
+                                0,
+                            ) {
+                                hook = fresh;
+                                HOOK_HANDLE.store(hook.0 as isize, Ordering::Release);
+                            } else {
+                                HOOK_HANDLE.store(0, Ordering::Release);
+                            }
+                            continue;
+                        }
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    HOOK_HANDLE.store(0, Ordering::Release);
+                    let _ = UnhookWindowsHookEx(hook);
+                }
+            })
+            .ok()?;
+
+        match rx.recv().ok().flatten() {
+            Some(thread_id) => Some(Self {
+                thread_id,
+                worker: Some(worker),
+            }),
+            None => {
+                let _ = worker.join();
+                None
+            }
+        }
+    }
+
+    /// Re-registers the hook at the front of the `WH_KEYBOARD_LL` chain (e.g.
+    /// after fullscreen transitions or session unlock) in case an overlay or
+    /// timeout displaced it.
+    pub fn refresh(&self) {
+        if self.thread_id == 0 {
+            return;
+        }
+        // SAFETY: Asynchronous thread message to our own live hook worker.
+        unsafe {
+            let _ = PostThreadMessageW(self.thread_id, HOOK_REFRESH_MSG, WPARAM(0), LPARAM(0));
+        }
     }
 }
 
 impl Drop for WinkeyHook {
     fn drop(&mut self) {
-        HOOK_HANDLE.store(0, Ordering::Release);
         TARGET_HWND.store(0, Ordering::Release);
-        // SAFETY: Matches the hook handle returned by `SetWindowsHookExW`.
-        unsafe {
-            let _ = UnhookWindowsHookEx(self.hook);
+        if self.thread_id != 0 {
+            // SAFETY: Signals our own hook worker thread to unhook and exit cleanly.
+            unsafe {
+                let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
     }
 }
@@ -390,7 +494,7 @@ fn send_mask_key() {
                     wScan: 0,
                     dwFlags: KEYBD_EVENT_FLAGS(0),
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: KIRLO_INJECTED_TAG,
                 },
             },
         },
@@ -402,7 +506,7 @@ fn send_mask_key() {
                     wScan: 0,
                     dwFlags: KEYEVENTF_KEYUP,
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: KIRLO_INJECTED_TAG,
                 },
             },
         },
@@ -427,7 +531,7 @@ fn send_masked_win_up(win_vk: u16) -> bool {
                     wScan: 0,
                     dwFlags: KEYBD_EVENT_FLAGS(0),
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: KIRLO_INJECTED_TAG,
                 },
             },
         },
@@ -439,7 +543,7 @@ fn send_masked_win_up(win_vk: u16) -> bool {
                     wScan: 0,
                     dwFlags: KEYEVENTF_KEYUP,
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: KIRLO_INJECTED_TAG,
                 },
             },
         },
@@ -451,7 +555,7 @@ fn send_masked_win_up(win_vk: u16) -> bool {
                     wScan: win_scan,
                     dwFlags: KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY,
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: KIRLO_INJECTED_TAG,
                 },
             },
         },
@@ -474,7 +578,8 @@ unsafe extern "system" fn low_level_keyboard_proc(
     let msg = wparam.0 as u32;
     let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
     let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
-    let injected = kb.flags.0 & LLKHF_INJECTED.0 != 0;
+    let own_injected = (kb.flags.0 & LLKHF_INJECTED.0 != 0) && kb.dwExtraInfo == KIRLO_INJECTED_TAG;
+    let any_injected = kb.flags.0 & LLKHF_INJECTED.0 != 0;
 
     let mut alt_state = AltTabTracker {
         enabled: ALT_TAB_ENABLED.load(Ordering::Acquire),
@@ -493,7 +598,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
         kb.vkCode as u16,
         is_down,
         is_up,
-        injected,
+        any_injected,
         alt_held,
         ctrl_held,
         win_held,
@@ -554,7 +659,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
         kb.vkCode as u16,
         is_down,
         is_up,
-        injected,
+        own_injected,
         ctrl_held,
         alt_held,
         shift_held,

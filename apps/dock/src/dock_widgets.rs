@@ -32,6 +32,8 @@ pub struct WidgetsSpec {
     pub clock_pos: DockWidgetPosition,
     /// Along-axis logical lengths of Dock status capsules per slot (`[FarLeft, DockLeft, DockRight, FarRight]`).
     pub status_lengths: [f32; 4],
+    /// Whether vertical Dock dividers appear between adjacent in-dock widgets (e.g. Weather | Clock).
+    pub show_separators: bool,
 }
 
 impl WidgetsSpec {
@@ -67,6 +69,8 @@ pub struct PlacedWidgets {
     pub status: [Option<Placement>; 4],
     pub extra_left: f32,
     pub extra_right: f32,
+    /// Dock-local separator rects placed between adjacent in-dock widgets.
+    pub dividers: [Option<Rect>; 4],
 }
 
 fn slot_span(lengths: &[f32], gap: f32) -> f32 {
@@ -77,6 +81,14 @@ fn slot_span(lengths: &[f32], gap: f32) -> f32 {
     sum + gap * (lengths.len() - 1) as f32
 }
 
+fn inter_widget_gap(gap: f32, show_separators: bool, sep_width: f32, sep_margin: f32) -> f32 {
+    if show_separators {
+        (sep_width + 2.0 * sep_margin).max(gap)
+    } else {
+        gap
+    }
+}
+
 /// Reserves Dock-internal leading (`DockLeft`) and trailing (`DockRight`) fixed widget space.
 pub fn reserve_dock_widgets(
     spec: WidgetsSpec,
@@ -84,6 +96,12 @@ pub fn reserve_dock_widgets(
     metrics: &Metrics,
     edge: DockEdge,
 ) {
+    let widget_gap = inter_widget_gap(
+        metrics.gap,
+        spec.show_separators,
+        metrics.separator_width,
+        metrics.separator_margin,
+    );
     let mut left = Vec::with_capacity(3);
     if spec.clock && spec.clock_pos == DockWidgetPosition::DockLeft {
         left.push(clock_length(metrics.icon, edge));
@@ -94,7 +112,7 @@ pub fn reserve_dock_widgets(
     if spec.status_lengths[1] > 0.0 {
         left.push(spec.status_lengths[1]);
     }
-    layout.reserve_leading(slot_span(&left, metrics.gap), metrics);
+    layout.reserve_leading(slot_span(&left, widget_gap), metrics);
 
     let mut right = Vec::with_capacity(3);
     if spec.status_lengths[2] > 0.0 {
@@ -106,7 +124,7 @@ pub fn reserve_dock_widgets(
     if spec.clock && spec.clock_pos == DockWidgetPosition::DockRight {
         right.push(clock_length(metrics.icon, edge));
     }
-    layout.reserve_trailing(slot_span(&right, metrics.gap), metrics);
+    layout.reserve_trailing(slot_span(&right, widget_gap), metrics);
 }
 
 /// Returns total screen-edge clearance reserved by `FarLeft` and `FarRight` corner capsules
@@ -192,6 +210,8 @@ pub struct PlaceInput {
     pub dock_height: f32,
     pub icon: f32,
     pub gap: f32,
+    pub separator_width: f32,
+    pub separator_margin: f32,
     pub rest_left: f32,
     pub rest_right: f32,
     pub span_start: f32,
@@ -246,17 +266,35 @@ pub fn place_widgets(input: &PlaceInput) -> PlacedWidgets {
     let mut weather_rect = None;
     let mut clock_rect = None;
     let mut status_rects: [Option<(Rect, WidgetAnchor, bool)>; 4] = [None; 4];
+    let mut dividers: [Option<Rect>; 4] = [None; 4];
+    let mut div_idx = 0usize;
+    let widget_gap = inter_widget_gap(
+        input.gap,
+        input.spec.show_separators,
+        input.separator_width,
+        input.separator_margin,
+    );
+    let mut push_divider = |gap_start: f32| {
+        if input.spec.show_separators && div_idx < dividers.len() {
+            dividers[div_idx] = Some(Rect {
+                x: gap_start + (widget_gap - input.separator_width) * 0.5,
+                y: padding + input.icon * 0.1,
+                width: input.separator_width,
+                height: input.icon * 0.8,
+            });
+            div_idx += 1;
+        }
+    };
 
-    // DockLeft: [Clock (outer)] [gap] [Weather] [gap] [Status (inner)] before apps.
+    // DockLeft: [Clock (outer)] [sep/gap] [Weather] [sep/gap] [Status (inner)] before apps.
     // Anchored at End so left edge expands outward smoothly without colliding with icons or each other.
+    let dock_clock_left = input.spec.clock && input.spec.clock_pos == DockWidgetPosition::DockLeft;
+    let dock_weather_left =
+        input.spec.weather && input.spec.weather_pos == DockWidgetPosition::DockLeft;
+    let dock_status_left = input.spec.status_lengths[1] > 0.0;
     let mut dock_left_cursor = input.rest_left + padding;
-    if input.spec.clock && input.spec.clock_pos == DockWidgetPosition::DockLeft {
-        let w_growth =
-            if input.spec.weather && input.spec.weather_pos == DockWidgetPosition::DockLeft {
-                w_extra
-            } else {
-                0.0
-            };
+    if dock_clock_left {
+        let w_growth = if dock_weather_left { w_extra } else { 0.0 };
         clock_rect = Some((
             Rect {
                 x: dock_left_cursor - w_growth,
@@ -267,9 +305,12 @@ pub fn place_widgets(input: &PlaceInput) -> PlacedWidgets {
             WidgetAnchor::End,
             false,
         ));
-        dock_left_cursor += c_len + input.gap;
+        if dock_weather_left || dock_status_left {
+            push_divider(dock_left_cursor + c_len - w_growth);
+        }
+        dock_left_cursor += c_len + widget_gap;
     }
-    if input.spec.weather && input.spec.weather_pos == DockWidgetPosition::DockLeft {
+    if dock_weather_left {
         weather_rect = Some((
             Rect {
                 x: dock_left_cursor,
@@ -280,9 +321,12 @@ pub fn place_widgets(input: &PlaceInput) -> PlacedWidgets {
             WidgetAnchor::End,
             false,
         ));
-        dock_left_cursor += w_len + input.gap;
+        if dock_status_left {
+            push_divider(dock_left_cursor + w_len);
+        }
+        dock_left_cursor += w_len + widget_gap;
     }
-    if input.spec.status_lengths[1] > 0.0 {
+    if dock_status_left {
         status_rects[1] = Some((
             Rect {
                 x: dock_left_cursor,
@@ -295,12 +339,13 @@ pub fn place_widgets(input: &PlaceInput) -> PlacedWidgets {
         ));
     }
 
-    // DockRight: [Status (inner)] [gap] [Weather] [gap] [Clock (outer)] after apps.
+    // DockRight: [Status (inner)] [sep/gap] [Weather] [sep/gap] [Clock (outer)] after apps.
     // Anchored at Start so right edge expands outward smoothly without colliding with icons or each other.
     let dock_clock_right =
         input.spec.clock && input.spec.clock_pos == DockWidgetPosition::DockRight;
     let dock_weather_right =
         input.spec.weather && input.spec.weather_pos == DockWidgetPosition::DockRight;
+    let dock_status_right = input.spec.status_lengths[2] > 0.0;
     let mut dock_right_cursor = input.rest_right - padding;
     if dock_clock_right {
         let w_growth = if dock_weather_right { w_extra } else { 0.0 };
@@ -314,7 +359,10 @@ pub fn place_widgets(input: &PlaceInput) -> PlacedWidgets {
             WidgetAnchor::Start,
             false,
         ));
-        dock_right_cursor -= c_len + input.gap;
+        if dock_weather_right || dock_status_right {
+            push_divider(dock_right_cursor - c_len - widget_gap + w_growth);
+        }
+        dock_right_cursor -= c_len + widget_gap;
     }
     if dock_weather_right {
         weather_rect = Some((
@@ -327,9 +375,12 @@ pub fn place_widgets(input: &PlaceInput) -> PlacedWidgets {
             WidgetAnchor::Start,
             false,
         ));
-        dock_right_cursor -= w_len + input.gap;
+        if dock_status_right {
+            push_divider(dock_right_cursor - w_len - widget_gap);
+        }
+        dock_right_cursor -= w_len + widget_gap;
     }
-    if input.spec.status_lengths[2] > 0.0 {
+    if dock_status_right {
         let s_len = input.spec.status_lengths[2];
         status_rects[2] = Some((
             Rect {
@@ -443,6 +494,7 @@ pub fn place_widgets(input: &PlaceInput) -> PlacedWidgets {
         status: status_rects.map(materialize),
         extra_left,
         extra_right,
+        dividers,
     }
 }
 
@@ -531,6 +583,7 @@ mod tests {
                         clock: true,
                         clock_pos: c_pos,
                         status_lengths: [72.0, 72.0, 72.0, 72.0],
+                        show_separators: true,
                     };
                     let mut dock = layout(&[ItemKind::Icon; 6], &metrics);
                     reserve_dock_widgets(spec, &mut dock, &metrics, edge);
@@ -544,6 +597,8 @@ mod tests {
                         dock_height: dock.height,
                         icon: metrics.icon,
                         gap: metrics.gap,
+                        separator_width: metrics.separator_width,
+                        separator_margin: metrics.separator_margin,
                         rest_left: state.left,
                         rest_right: state.right,
                         span_start: 0.0,

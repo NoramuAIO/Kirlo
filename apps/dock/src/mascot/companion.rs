@@ -7,7 +7,7 @@
 //! with a double hop.
 
 use super::{
-    Character, Face, Gfx, Place, create_window,
+    Character, Face, Gfx, Place, apply_capture_affinity, create_window,
     placement::Geometry,
     pose_image, pose_image_sized, sprite,
     workout::{self, Workout},
@@ -34,12 +34,12 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent},
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, IDC_HAND, LoadCursorW,
-                MA_NOACTIVATE, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_HIDEWINDOW,
-                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor,
-                SetWindowPos, ShowWindow, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-                WM_SETCURSOR, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_HAND,
+                LoadCursorW, MA_NOACTIVATE, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE,
+                SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+                SWP_SHOWWINDOW, SetCursor, SetWindowPos, ShowWindow, WM_LBUTTONDOWN, WM_LBUTTONUP,
+                WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_SETCURSOR, WNDCLASSW, WS_EX_NOACTIVATE,
+                WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -48,7 +48,7 @@ use windows::{
 use windows_numerics::{Vector2, Vector3};
 
 /// The first act of a quiet start (after a hover or a menu, say).
-const INITIAL_REST: Duration = Duration::from_secs(3);
+const INITIAL_REST: Duration = Duration::from_millis(1200);
 /// The first act of a greeting or an arrival: at once.
 const AT_ONCE: Duration = Duration::from_millis(60);
 const BLINK: Duration = Duration::from_millis(180);
@@ -136,9 +136,15 @@ unsafe extern "system" fn hit_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
-            TRACKING.store(0, Ordering::Relaxed);
+            if TRACKING
+                .compare_exchange(hwnd.0 as isize, 0, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+            {
+                crate::app::companion_left();
+            }
             LRESULT(0)
         }
+        WM_LBUTTONDOWN => LRESULT(0),
         WM_LBUTTONUP => {
             crate::app::companion_poke(Poke::Click);
             LRESULT(0)
@@ -196,7 +202,7 @@ enum Act {
 fn dock_cycle(trip: bool) -> Vec<Act> {
     let secs = Duration::from_secs_f32;
     let mut acts = vec![
-        Act::Rest(secs(3.5)),
+        Act::Rest(secs(1.5)),
         Act::Walk(Spot::Away),
         Act::Rest(secs(2.5)),
         Act::Workout,
@@ -278,6 +284,7 @@ pub struct Companion {
     /// The app's say: the next dock round ends with a visit to the menu bar.
     trip_due: bool,
     motion: bool,
+    exclude_from_capture: bool,
 }
 
 impl Companion {
@@ -290,6 +297,7 @@ impl Companion {
         scale: f32,
         entrance: Entrance,
         owner: Option<HWND>,
+        exclude_from_capture: bool,
     ) -> Result<Self> {
         let Geometry {
             rect,
@@ -325,7 +333,7 @@ impl Companion {
         } else {
             6.0 * cell
         };
-        let hwnd = create_window(rect, owner)?;
+        let hwnd = create_window(rect, owner, exclude_from_capture)?;
         // Upright only: a side dock turns the scene, and it takes no pointer.
         let hit = (turn.matrix().is_none())
             .then(|| create_hit_window(owner))
@@ -397,6 +405,7 @@ impl Companion {
                 script: VecDeque::new(),
                 trip_due: false,
                 motion: false,
+                exclude_from_capture,
             })
         };
         match built() {
@@ -442,6 +451,57 @@ impl Companion {
     /// Whether its next dock round ends with a visit to the menu bar.
     pub fn set_trip_due(&mut self, due: bool) {
         self.trip_due = due;
+    }
+
+    /// Updates capture exclusion in place without rebuilding the companion.
+    pub fn set_exclude_from_capture(&mut self, exclude: bool) {
+        if self.exclude_from_capture == exclude {
+            return;
+        }
+        self.exclude_from_capture = exclude;
+        apply_capture_affinity(self.hwnd, exclude);
+    }
+
+    /// Keeps the companion and its live hit window strictly above the Dock/Menu Bar.
+    pub fn raise(&self) {
+        if self.is_paused() {
+            return;
+        }
+        // SAFETY: Our own live windows; preserves geometry and never takes focus.
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            if self.still
+                && let Some(hit) = self.hit
+            {
+                let _ = SetWindowPos(
+                    hit,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+
+    /// Whether the pointer is currently hovering this companion's Dock hit box.
+    #[must_use]
+    pub fn is_hovered(&self) -> bool {
+        !self.on_bar()
+            && self.still
+            && self
+                .hit
+                .is_some_and(|hit| TRACKING.load(Ordering::Relaxed) == hit.0 as isize)
     }
 
     /// Whether it is in the menu bar.
@@ -563,31 +623,40 @@ impl Companion {
                 let room = Geometry::new(self.character, self.place, self.scale)
                     .turn
                     .width;
-                if self.workout.is_none() {
-                    let view = Workout::new(
-                        gfx,
-                        self.character,
-                        self.size,
-                        (self.scale * 1.6).round().max(2.0) as u32,
-                        room,
-                    )?;
-                    self.path.Children()?.InsertAtTop(&view.root)?;
-                    self.workout = Some(view);
+                let probe = workout::Rig::new(self.character, self.size, room);
+                if room < self.size.0 + 4.0 || probe.bar_size.0 < 4.0 {
+                    // Narrow rim cannot host a barbell cleanly: do a happy hop instead
+                    // of failing graphics creation and triggering a 60s lockout.
+                    self.show(&self.happy)?;
+                    self.hops(gfx, 1)?;
+                    HOP
+                } else {
+                    if self.workout.is_none() {
+                        let view = Workout::new(
+                            gfx,
+                            self.character,
+                            self.size,
+                            (self.scale * 1.6).round().max(2.0) as u32,
+                            room,
+                        )?;
+                        self.path.Children()?.InsertAtTop(&view.root)?;
+                        self.workout = Some(view);
+                    }
+                    if let Some(workout) = &self.workout {
+                        let (left, right) = workout.rig.insets();
+                        let (minimum, maximum) = if self.on_bar() {
+                            (self.home, self.away)
+                        } else {
+                            (left, (room - self.size.0 - right).max(left))
+                        };
+                        self.x = self.x.clamp(minimum, maximum);
+                        self.path
+                            .SetOffset(Vector3::new(self.x, self.ground, 0.0))?;
+                        self.neutral.SetOpacity(0.0)?;
+                        workout.start(gfx)?;
+                    }
+                    workout::DURATION
                 }
-                if let Some(workout) = &self.workout {
-                    let (left, right) = workout.rig.insets();
-                    let (minimum, maximum) = if self.on_bar() {
-                        (self.home, self.away)
-                    } else {
-                        (left, (room - self.size.0 - right).max(left))
-                    };
-                    self.x = self.x.clamp(minimum, maximum);
-                    self.path
-                        .SetOffset(Vector3::new(self.x, self.ground, 0.0))?;
-                    self.neutral.SetOpacity(0.0)?;
-                    workout.start(gfx)?;
-                }
-                workout::DURATION
             }
             Act::Appear => {
                 self.show(&self.happy)?;
@@ -617,20 +686,26 @@ impl Companion {
         let Some(hit) = self.hit else {
             return;
         };
-        // SAFETY: Our own window; never activated, its z-order kept (it is
-        // owned, so above the companion and the dock or bar).
+        // SAFETY: Our own window; never activated, placed TOPMOST so the Dock's
+        // input halo never steals hovers or clicks meant for the companion.
         unsafe {
             let _ = if still {
                 SetWindowPos(
                     hit,
-                    None,
+                    Some(HWND_TOPMOST),
                     self.origin.0 + self.playback.fit_x(self.x).round() as i32,
                     self.origin.1 + self.ground.round() as i32,
                     self.size.0.round() as i32,
                     self.size.1.round() as i32,
-                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 )
             } else {
+                let _ = TRACKING.compare_exchange(
+                    hit.0 as isize,
+                    0,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                );
                 SetWindowPos(
                     hit,
                     None,
@@ -767,6 +842,12 @@ impl Drop for Companion {
         unsafe {
             let _ = DestroyWindow(self.hwnd);
             if let Some(hit) = self.hit {
+                let _ = TRACKING.compare_exchange(
+                    hit.0 as isize,
+                    0,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                );
                 let _ = DestroyWindow(hit);
             }
         }
@@ -906,7 +987,7 @@ mod tests {
                 ];
                 for place in places {
                     let mut view =
-                        Companion::new(&gfx, character, place, scale, Entrance::Greet, None)?;
+                        Companion::new(&gfx, character, place, scale, Entrance::Greet, None, true)?;
                     view.set_trip_due(true);
                     let hwnd = view.hwnd;
                     let poses = view.path.Children()?;
@@ -966,8 +1047,15 @@ mod tests {
                     assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
                 }
                 // An arrival starts unseen and appears at once.
-                let mut view =
-                    Companion::new(&gfx, character, places[2], scale, Entrance::Arrive, None)?;
+                let mut view = Companion::new(
+                    &gfx,
+                    character,
+                    places[2],
+                    scale,
+                    Entrance::Arrive,
+                    None,
+                    true,
+                )?;
                 assert_eq!(view.set_motion(true)?, Some(AT_ONCE));
                 assert_eq!(view.path.Opacity()?, 0.0);
                 assert_eq!(view.advance(&gfx)?, Next::Wait(APPEAR));

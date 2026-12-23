@@ -126,15 +126,16 @@ impl Action {
                         }
                     });
                 if let Err(err) = launcher::open(&target) {
+                    let quoted_target = muelle_shell::command_line::quote(&target);
                     if let Some((exe, args)) = muelle_shell::pins::apps_folder_target(&target) {
                         if launcher::open_with_args(&exe, args.as_deref()).is_err() {
-                            launcher::open_with_args("explorer.exe", Some(&target))?;
+                            launcher::open_with_args("explorer.exe", Some(&quoted_target))?;
                         }
                     } else if target
                         .to_ascii_lowercase()
                         .starts_with("shell:appsfolder\\")
                     {
-                        launcher::open_with_args("explorer.exe", Some(&target))?;
+                        launcher::open_with_args("explorer.exe", Some(&quoted_target))?;
                     } else {
                         return Err(err.into());
                     }

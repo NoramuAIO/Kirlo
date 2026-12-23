@@ -6,7 +6,7 @@ use std::{
     collections::{HashMap, HashSet},
     env,
     os::windows::process::CommandExt,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -60,6 +60,124 @@ pub enum PowerAction {
     Sleep,
     Restart,
     Shutdown,
+}
+
+/// Background directory watcher for Windows Start Menu Programs folders
+/// (`%APPDATA%` + `%PROGRAMDATA%`) so newly installed, upgraded, or uninstalled
+/// apps refresh Kirlo's Start Menu & Dock automatically without a restart.
+pub struct StartMenuWatch {
+    stop: windows::Win32::Foundation::HANDLE,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StartMenuWatch {
+    #[must_use]
+    pub fn start(window: windows::Win32::Foundation::HWND, message: u32) -> Option<Self> {
+        use windows::Win32::{
+            Foundation::{CloseHandle, INVALID_HANDLE_VALUE, LPARAM, WAIT_OBJECT_0, WPARAM},
+            Storage::FileSystem::{
+                FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
+                FILE_NOTIFY_CHANGE_LAST_WRITE, FindCloseChangeNotification,
+                FindFirstChangeNotificationW, FindNextChangeNotification,
+            },
+            System::Threading::{CreateEventW, INFINITE, WaitForMultipleObjects},
+            UI::WindowsAndMessaging::PostMessageW,
+        };
+
+        let dirs = crate::pins::start_menu_folders();
+        if dirs.is_empty() {
+            return None;
+        }
+        // SAFETY: Manual-reset stop event owned by this watch until Drop.
+        let stop = unsafe { CreateEventW(None, true, false, None) }.ok()?;
+        let stop_raw = stop.0 as isize;
+        let hwnd_raw = window.0 as isize;
+        let worker = std::thread::Builder::new()
+            .name("kirlo-start-menu-watch".into())
+            .spawn(move || {
+                crate::power::set_thread_efficiency(true);
+                let flags = FILE_NOTIFY_CHANGE_FILE_NAME
+                    | FILE_NOTIFY_CHANGE_DIR_NAME
+                    | FILE_NOTIFY_CHANGE_LAST_WRITE;
+                let mut watches = Vec::new();
+                for dir in dirs {
+                    let wide = HSTRING::from(dir.as_os_str());
+                    // SAFETY: Read-only directory change notification handle closed below.
+                    if let Ok(h) = unsafe { FindFirstChangeNotificationW(&wide, true, flags) }
+                        && h != INVALID_HANDLE_VALUE
+                    {
+                        watches.push(h);
+                    }
+                }
+                if watches.is_empty() {
+                    return;
+                }
+                let stop_handle = windows::Win32::Foundation::HANDLE(stop_raw as *mut _);
+                let mut wait_handles = Vec::with_capacity(watches.len() + 1);
+                wait_handles.push(stop_handle);
+                wait_handles.extend_from_slice(&watches);
+
+                loop {
+                    // SAFETY: All handles remain valid for the duration of the wait.
+                    let signaled =
+                        unsafe { WaitForMultipleObjects(&wait_handles, false, INFINITE) };
+                    if signaled == WAIT_OBJECT_0 {
+                        break;
+                    }
+                    let idx = signaled.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+                    if idx >= 1 && idx < wait_handles.len() {
+                        // SAFETY: Re-arm directory watch and notify UI thread asynchronously.
+                        unsafe {
+                            let _ = FindNextChangeNotification(wait_handles[idx]);
+                            let _ = PostMessageW(
+                                Some(windows::Win32::Foundation::HWND(hwnd_raw as *mut _)),
+                                message,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                for h in watches {
+                    // SAFETY: Matches FindFirstChangeNotificationW above.
+                    unsafe {
+                        let _ = FindCloseChangeNotification(h);
+                    }
+                }
+            })
+            .ok();
+        match worker {
+            Some(worker) => Some(Self {
+                stop,
+                worker: Some(worker),
+            }),
+            None => {
+                // SAFETY: Matches CreateEventW above.
+                unsafe {
+                    let _ = CloseHandle(stop);
+                }
+                None
+            }
+        }
+    }
+}
+
+impl Drop for StartMenuWatch {
+    fn drop(&mut self) {
+        use windows::Win32::{Foundation::CloseHandle, System::Threading::SetEvent};
+        // SAFETY: Signals worker thread to exit, joins it, then closes event handle.
+        unsafe {
+            let _ = SetEvent(self.stop);
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        unsafe {
+            let _ = CloseHandle(self.stop);
+        }
+    }
 }
 
 /// Classifies an installed app deterministically by ID and display name.
@@ -178,6 +296,8 @@ pub fn categorize_app(id: &str, name: &str) -> AppCategory {
         "resource monitor",
         "muelle settings",
         "muelle",
+        "kirlo settings",
+        "kirlo",
     ]) {
         return AppCategory::Utilities;
     }
@@ -207,12 +327,454 @@ fn id_search_stem(id: &str) -> Option<String> {
     Path::new(id)
         .file_stem()
         .and_then(|s| s.to_str())
-        .map(str::to_lowercase)
+        .map(fold_search_text)
+}
+
+/// Lowercases text cleanly for Turkish (`İ` -> `i`, `I` -> `ı`, stripping combining dot U+0307
+/// so Rust's `to_lowercase()` never splits `"İnternet"` into `["i", "nternet"]`).
+#[must_use]
+pub fn lower_turkish(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            'İ' => out.push('i'),
+            'I' => out.push('ı'),
+            '\u{0307}' => {}
+            other => {
+                for lc in other.to_lowercase() {
+                    if lc != '\u{0307}' {
+                        out.push(lc);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Folds Turkish & diacritic letters into ASCII equivalents so both Turkish queries
+/// (`fotoğraflar`, `görüntü`, `İstanbul`, `ışık`) and ASCII queries (`fotograflar`, `goruntu`,
+/// `istanbul`, `isik`) match cleanly.
+#[must_use]
+pub fn fold_search_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            'İ' | 'I' | 'ı' | 'i' => out.push('i'),
+            'ğ' | 'Ğ' => out.push('g'),
+            'ş' | 'Ş' => out.push('s'),
+            'ü' | 'Ü' => out.push('u'),
+            'ö' | 'Ö' => out.push('o'),
+            'ç' | 'Ç' => out.push('c'),
+            '\u{0307}' => {}
+            other => {
+                for lc in other.to_lowercase() {
+                    if lc != '\u{0307}' {
+                        out.push(lc);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn word_prefix_match(name: &str, q: &str) -> bool {
     name.split(|c: char| !c.is_alphanumeric())
         .any(|word| !word.is_empty() && word.starts_with(q))
+}
+
+/// Curated Windows Settings (`ms-settings:`) search entries with bilingual EN + TR keywords.
+struct WinSettingDef {
+    uri: &'static str,
+    en: &'static str,
+    tr: &'static str,
+    glyph: char,
+    keywords: &'static str,
+}
+
+const WIN_SETTINGS: &[WinSettingDef] = &[
+    WinSettingDef {
+        uri: "ms-settings:display",
+        en: "Display Settings",
+        tr: "Ekran Ayarları",
+        glyph: '\u{E7F4}',
+        keywords: "display screen monitor resolution scale hdr brightness night light ekran goruntu cozunurluk parlaklik",
+    },
+    WinSettingDef {
+        uri: "ms-settings:sound",
+        en: "Sound Settings",
+        tr: "Ses Ayarları",
+        glyph: '\u{E767}',
+        keywords: "sound audio volume speaker microphone output input ses hoparlor mikrofon",
+    },
+    WinSettingDef {
+        uri: "ms-settings:apps-volume",
+        en: "Volume Mixer",
+        tr: "Ses Karıştırıcısı",
+        glyph: '\u{E9E9}',
+        keywords: "volume mixer app sound ses karistirici",
+    },
+    WinSettingDef {
+        uri: "ms-settings:notifications",
+        en: "Notifications",
+        tr: "Bildirimler",
+        glyph: '\u{EA8F}',
+        keywords: "notifications alerts focus dnd bildirimler odak",
+    },
+    WinSettingDef {
+        uri: "ms-settings:powersleep",
+        en: "Power & Battery",
+        tr: "Güç ve Pil",
+        glyph: '\u{E83F}',
+        keywords: "power battery sleep energy saver guc pil uyku enerji",
+    },
+    WinSettingDef {
+        uri: "ms-settings:storagesense",
+        en: "Storage",
+        tr: "Depolama",
+        glyph: '\u{EDA2}',
+        keywords: "storage disk space cleanup depolama alan temizlik",
+    },
+    WinSettingDef {
+        uri: "ms-settings:bluetooth",
+        en: "Bluetooth & Devices",
+        tr: "Bluetooth ve Cihazlar",
+        glyph: '\u{E702}',
+        keywords: "bluetooth devices mouse keyboard printer cihazlar kulaklik",
+    },
+    WinSettingDef {
+        uri: "ms-settings:network",
+        en: "Network & Internet",
+        tr: "Ağ ve İnternet",
+        glyph: '\u{E774}',
+        keywords: "network internet wifi ethernet vpn proxy ag",
+    },
+    WinSettingDef {
+        uri: "ms-settings:network-wifi",
+        en: "Wi-Fi Settings",
+        tr: "Wi-Fi Ayarları",
+        glyph: '\u{E701}',
+        keywords: "wifi wireless kablosuz",
+    },
+    WinSettingDef {
+        uri: "ms-settings:network-ethernet",
+        en: "Ethernet Settings",
+        tr: "Ethernet Ayarları",
+        glyph: '\u{E839}',
+        keywords: "ethernet lan cable kablolu ag",
+    },
+    WinSettingDef {
+        uri: "ms-settings:network-vpn",
+        en: "VPN Settings",
+        tr: "VPN Ayarları",
+        glyph: '\u{E705}',
+        keywords: "vpn network tunnel",
+    },
+    WinSettingDef {
+        uri: "ms-settings:personalization",
+        en: "Personalization",
+        tr: "Kişiselleştirme",
+        glyph: '\u{E771}',
+        keywords: "personalization wallpaper background theme colors dark mode kisisellestirme duvar kagidi tema renk",
+    },
+    WinSettingDef {
+        uri: "ms-settings:taskbar",
+        en: "Taskbar Settings",
+        tr: "Görev Çubuğu Ayarları",
+        glyph: '\u{E75C}',
+        keywords: "taskbar tray icons gorev cubugu",
+    },
+    WinSettingDef {
+        uri: "ms-settings:appsfeatures",
+        en: "Installed Apps",
+        tr: "Yüklü Uygulamalar",
+        glyph: '\u{E71D}',
+        keywords: "apps programs uninstall features uygulamalar kaldir programlar",
+    },
+    WinSettingDef {
+        uri: "ms-settings:defaultapps",
+        en: "Default Apps",
+        tr: "Varsayılan Uygulamalar",
+        glyph: '\u{E8D2}',
+        keywords: "default apps browser file association varsayilan uygulamalar",
+    },
+    WinSettingDef {
+        uri: "ms-settings:startupapps",
+        en: "Startup Apps",
+        tr: "Başlangıç Uygulamaları",
+        glyph: '\u{E7B5}',
+        keywords: "startup autostart boot baslangic",
+    },
+    WinSettingDef {
+        uri: "ms-settings:yourinfo",
+        en: "Your Account",
+        tr: "Hesabınız",
+        glyph: '\u{E77B}',
+        keywords: "account profile user photo microsoft hesap profil kullanici",
+    },
+    WinSettingDef {
+        uri: "ms-settings:signinoptions",
+        en: "Sign-in Options",
+        tr: "Oturum Açma Seçenekleri",
+        glyph: '\u{E8D7}',
+        keywords: "password pin hello fingerprint sifre parola oturum",
+    },
+    WinSettingDef {
+        uri: "ms-settings:dateandtime",
+        en: "Date & Time",
+        tr: "Tarih ve Saat",
+        glyph: '\u{E823}',
+        keywords: "date time clock timezone tarih saat",
+    },
+    WinSettingDef {
+        uri: "ms-settings:regionlanguage",
+        en: "Language & Region",
+        tr: "Dil ve Bölge",
+        glyph: '\u{F2B7}',
+        keywords: "language region keyboard layout turkish dil bolge klavye",
+    },
+    WinSettingDef {
+        uri: "ms-settings:mousetouchpad",
+        en: "Mouse Settings",
+        tr: "Fare Ayarları",
+        glyph: '\u{E962}',
+        keywords: "mouse pointer cursor speed sensitivity fare imlec",
+    },
+    WinSettingDef {
+        uri: "ms-settings:typing",
+        en: "Typing & Keyboard",
+        tr: "Yazma ve Klavye",
+        glyph: '\u{E765}',
+        keywords: "keyboard typing klavye yazma",
+    },
+    WinSettingDef {
+        uri: "ms-settings:gaming-gamemode",
+        en: "Game Mode",
+        tr: "Oyun Modu",
+        glyph: '\u{E7FC}',
+        keywords: "game mode gaming oyun modu",
+    },
+    WinSettingDef {
+        uri: "ms-settings:privacy",
+        en: "Privacy & Security",
+        tr: "Gizlilik ve Güvenlik",
+        glyph: '\u{E72E}',
+        keywords: "privacy security permissions camera mic location gizlilik guvenlik izinler",
+    },
+    WinSettingDef {
+        uri: "ms-settings:windowsdefender",
+        en: "Windows Security",
+        tr: "Windows Güvenliği",
+        glyph: '\u{E83D}',
+        keywords: "defender antivirus firewall security guvenlik virus",
+    },
+    WinSettingDef {
+        uri: "ms-settings:windowsupdate",
+        en: "Windows Update",
+        tr: "Windows Update",
+        glyph: '\u{E895}',
+        keywords: "update upgrade patch guncelleme guncellestirme",
+    },
+    WinSettingDef {
+        uri: "ms-settings:recovery",
+        en: "Recovery",
+        tr: "Kurtarma",
+        glyph: '\u{E777}',
+        keywords: "recovery reset restore kurtarma sifirla",
+    },
+    WinSettingDef {
+        uri: "ms-settings:about",
+        en: "System About",
+        tr: "Sistem Hakkında",
+        glyph: '\u{E946}',
+        keywords: "about system specs cpu ram device info hakkinda sistem bilgi",
+    },
+    WinSettingDef {
+        uri: "ms-settings:easeofaccess",
+        en: "Accessibility",
+        tr: "Erişilebilirlik",
+        glyph: '\u{E776}',
+        keywords: "accessibility narrator magnifier erisilebilirlik",
+    },
+    WinSettingDef {
+        uri: "ms-settings:clipboard",
+        en: "Clipboard Settings",
+        tr: "Pano Ayarları",
+        glyph: '\u{E77F}',
+        keywords: "clipboard copy paste history pano gecmisi",
+    },
+    WinSettingDef {
+        uri: "ms-settings:printers",
+        en: "Printers & Scanners",
+        tr: "Yazıcılar ve Tarayıcılar",
+        glyph: '\u{E749}',
+        keywords: "printer scanner yazici tarayici",
+    },
+    WinSettingDef {
+        uri: "ms-settings:home",
+        en: "Windows Settings",
+        tr: "Windows Ayarları",
+        glyph: '\u{E713}',
+        keywords: "windows settings ayarlar denetim",
+    },
+];
+
+/// Returns matching Windows Settings (`ms-settings:`) search entries for non-empty queries.
+#[must_use]
+pub fn search_windows_settings(query: &str, prefer_turkish: bool) -> Vec<AppEntry> {
+    let q_fold = fold_search_text(query.trim());
+    if q_fold.chars().count() < 2 {
+        return Vec::new();
+    }
+    let mut scored: Vec<(u8, AppEntry)> = Vec::new();
+    for def in WIN_SETTINGS {
+        let title = if prefer_turkish { def.tr } else { def.en };
+        let title_fold = fold_search_text(title);
+        let alt_fold = fold_search_text(if prefer_turkish { def.en } else { def.tr });
+        let kw_fold = fold_search_text(def.keywords);
+        let tier = if title_fold == q_fold || alt_fold == q_fold {
+            3
+        } else if title_fold.starts_with(&q_fold)
+            || word_prefix_match(&title_fold, &q_fold)
+            || alt_fold.starts_with(&q_fold)
+        {
+            2
+        } else if title_fold.contains(&q_fold)
+            || alt_fold.contains(&q_fold)
+            || word_prefix_match(&kw_fold, &q_fold)
+        {
+            1
+        } else if kw_fold.contains(&q_fold) {
+            0
+        } else {
+            continue;
+        };
+        scored.push((
+            tier,
+            AppEntry {
+                id: def.uri.to_owned(),
+                name: title.to_owned(),
+                category: AppCategory::Utilities,
+            },
+        ));
+    }
+    scored.sort_by(|a, b| {
+        Reverse(a.0)
+            .cmp(&Reverse(b.0))
+            .then_with(|| a.1.name.cmp(&b.1.name))
+    });
+    scored.into_iter().take(6).map(|(_, entry)| entry).collect()
+}
+
+/// Returns the Fluent/MDL2 icon glyph for a curated `ms-settings:` search result.
+#[must_use]
+pub fn windows_setting_glyph(id: &str) -> Option<char> {
+    if !id.to_ascii_lowercase().starts_with("ms-settings:") {
+        return None;
+    }
+    Some(
+        WIN_SETTINGS
+            .iter()
+            .find(|def| def.uri.eq_ignore_ascii_case(id))
+            .map_or('\u{E713}', |def| def.glyph),
+    )
+}
+
+/// Scans Start Menu Programs and Desktop `.url` Internet Shortcuts (e.g. Steam games)
+/// and returns `(display_name_from_filename, optional_icon_file)` for a matching `URL=`.
+#[must_use]
+pub fn resolve_url_shortcut_info(uri: &str) -> Option<(String, Option<String>)> {
+    let key = uri.trim().to_ascii_lowercase();
+    if !key.contains("://") {
+        return None;
+    }
+    let mut roots = Vec::new();
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        roots.push(
+            PathBuf::from(appdata)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs"),
+        );
+    }
+    if let Some(progdata) = std::env::var_os("PROGRAMDATA") {
+        roots.push(
+            PathBuf::from(progdata)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs"),
+        );
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        roots.push(PathBuf::from(profile).join("Desktop"));
+    }
+    for root in roots {
+        if let Some(found) = find_url_shortcut_in(&root, &key, 0) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_url_shortcut_in(
+    dir: &Path,
+    uri_lower: &str,
+    depth: usize,
+) -> Option<(String, Option<String>)> {
+    if depth > 4 {
+        return None;
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(found) = find_url_shortcut_in(&path, uri_lower, depth + 1) {
+                return Some(found);
+            }
+            continue;
+        }
+        let is_url = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("url"));
+        if !is_url {
+            continue;
+        }
+        if let Some((url, icon_file)) = parse_url_shortcut_file(&path)
+            && url.eq_ignore_ascii_case(uri_lower)
+        {
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())?;
+            return Some((stem, icon_file));
+        }
+    }
+    None
+}
+
+/// Parses `[InternetShortcut]` fields (`URL=` and `IconFile=`) from a `.url` file.
+#[must_use]
+pub fn parse_url_shortcut_file(path: &Path) -> Option<(String, Option<String>)> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let mut url: Option<String> = None;
+    let mut icon_file: Option<String> = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let val = v.trim().trim_matches('"');
+            if k.trim().eq_ignore_ascii_case("URL") && !val.is_empty() {
+                url = Some(val.to_owned());
+            } else if k.trim().eq_ignore_ascii_case("IconFile") && !val.is_empty() {
+                icon_file = Some(val.to_owned());
+            }
+        }
+    }
+    url.map(|u| (u, icon_file))
 }
 
 type RankedMatch<'a> = (&'a AppEntry, u8, bool, (u64, u64, u8), String);
@@ -238,7 +800,8 @@ pub fn filter_and_rank_apps<'a>(
     pinned_boost: &HashSet<String>,
     prioritize_frequent: bool,
 ) -> Vec<&'a AppEntry> {
-    let q = query.trim().to_lowercase();
+    let q_exact = lower_turkish(query.trim());
+    let q = fold_search_text(query.trim());
     if q.is_empty() {
         let mut all: Vec<(&'a AppEntry, (u64, u64, u8), String)> = apps
             .iter()
@@ -248,7 +811,7 @@ pub fn filter_and_rank_apps<'a>(
                 } else {
                     (0, 0, 0)
                 };
-                (app, score, app.name.to_lowercase())
+                (app, score, fold_search_text(&app.name))
             })
             .collect();
         if prioritize_frequent {
@@ -266,13 +829,15 @@ pub fn filter_and_rank_apps<'a>(
     let q_chars = q.chars().count();
     let mut matches: Vec<RankedMatch<'a>> = Vec::new();
     for app in apps {
-        let name = app.name.to_lowercase();
-        let starts = name.starts_with(&q);
-        let tier = if name == q {
+        let name_exact = lower_turkish(&app.name);
+        let name = fold_search_text(&app.name);
+        let starts = name_exact.starts_with(&q_exact) || name.starts_with(&q);
+        let tier = if name_exact == q_exact || name == q {
             3
-        } else if starts || word_prefix_match(&name, &q) {
+        } else if starts || word_prefix_match(&name_exact, &q_exact) || word_prefix_match(&name, &q)
+        {
             2
-        } else if name.contains(&q) {
+        } else if name_exact.contains(&q_exact) || name.contains(&q) {
             1
         } else if q_chars >= 2 && id_search_stem(&app.id).is_some_and(|stem| stem.contains(&q)) {
             0
@@ -474,27 +1039,59 @@ fn read_shell_app(item: &IShellItem) -> Option<(String, String)> {
             });
 
     let launch_id = if parsing.starts_with('{') {
-        if prop_args.is_empty()
-            && let Some(tgt) = prop_target.as_deref()
+        if let Some(tgt) = prop_target.as_deref()
             && is_filesystem_or_uri(tgt)
-            && !crate::pins::is_separate_app(&parsing, tgt)
-            && Path::new(tgt).exists()
+            && !tgt.contains("://")
         {
-            tgt.to_owned()
-        } else if prop_args.is_empty()
-            && let Some(expanded) = crate::pins::expand_known_folder_path(&parsing)
-            && Path::new(&expanded).exists()
-        {
-            expanded
+            if !crate::pins::app_exists(tgt) {
+                // Dead AppsFolder shortcut pointing at an uninstalled/upgraded binary:
+                // skip it so it cannot linger or shadow the live replacement entry.
+                return None;
+            }
+            if prop_args.is_empty() && !crate::pins::is_separate_app(&parsing, tgt) {
+                crate::tracker::normalize_id(tgt)
+            } else {
+                format!("shell:AppsFolder\\{parsing}")
+            }
+        } else if let Some(expanded) = crate::pins::expand_known_folder_path(&parsing) {
+            if !crate::pins::app_exists(&expanded) {
+                return None;
+            }
+            if prop_args.is_empty() {
+                crate::tracker::normalize_id(&expanded)
+            } else {
+                format!("shell:AppsFolder\\{parsing}")
+            }
         } else {
             format!("shell:AppsFolder\\{parsing}")
         }
     } else if is_filesystem_or_uri(&parsing) {
-        parsing
+        if !parsing.contains("://") && !crate::pins::app_exists(&parsing) {
+            return None;
+        }
+        if parsing.contains("://") {
+            parsing
+        } else {
+            crate::tracker::normalize_id(&parsing)
+        }
     } else {
+        if let Some(tgt) = prop_target.as_deref()
+            && is_filesystem_or_uri(tgt)
+            && !tgt.contains("://")
+            && !crate::pins::app_exists(tgt)
+        {
+            return None;
+        }
         format!("shell:AppsFolder\\{parsing}")
     };
-    Some((trimmed.to_owned(), launch_id))
+    let trimmed = if trimmed.contains("://") {
+        resolve_url_shortcut_info(trimmed)
+            .map(|(n, _)| n)
+            .unwrap_or_else(|| trimmed.to_owned())
+    } else {
+        trimmed.to_owned()
+    };
+    Some((trimmed, launch_id))
 }
 
 unsafe fn take_pwstr(ptr: PWSTR) -> Option<String> {

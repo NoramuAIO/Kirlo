@@ -302,6 +302,231 @@ impl Gfx {
         })
     }
 
+    /// Renders an app icon optionally framed inside a uniform macOS-style squircle tile.
+    pub fn styled_icon_brush(
+        &self,
+        icon: &IconImage,
+        side: u32,
+        style: muelle_config::IconStyle,
+    ) -> Result<CompositionSurfaceBrush> {
+        if matches!(style, muelle_config::IconStyle::Native) {
+            return self.icon_brush(icon, side);
+        }
+        let size = side as f32;
+        self.draw(side, side, |dc| {
+            let inset = size * 0.06;
+            let tile_s = size - 2.0 * inset;
+            let radius = tile_s * 0.235;
+            let tile = D2D_RECT_F {
+                left: inset,
+                top: inset,
+                right: size - inset,
+                bottom: size - inset,
+            };
+            let (top_c, bot_c, rim_c) = match style {
+                muelle_config::IconStyle::SquircleLight => (
+                    rgb(0.98, 0.99, 1.0, 0.94),
+                    rgb(0.88, 0.91, 0.96, 0.92),
+                    rgb(1.0, 1.0, 1.0, 0.72),
+                ),
+                muelle_config::IconStyle::SquircleDark => (
+                    rgb(0.18, 0.20, 0.25, 0.95),
+                    rgb(0.10, 0.11, 0.15, 0.96),
+                    rgb(1.0, 1.0, 1.0, 0.18),
+                ),
+                muelle_config::IconStyle::Tinted => {
+                    let [r, g, b] = muelle_shell::system::accent_color().unwrap_or([72, 138, 255]);
+                    let rf = f32::from(r) / 255.0;
+                    let gf = f32::from(g) / 255.0;
+                    let bf = f32::from(b) / 255.0;
+                    (
+                        rgb(rf * 0.36 + 0.14, gf * 0.36 + 0.14, bf * 0.36 + 0.18, 0.92),
+                        rgb(rf * 0.20 + 0.07, gf * 0.20 + 0.08, bf * 0.20 + 0.11, 0.94),
+                        rgb(rf * 0.5 + 0.5, gf * 0.5 + 0.5, bf * 0.5 + 0.5, 0.32),
+                    )
+                }
+                muelle_config::IconStyle::Native => unreachable!(),
+            };
+            let stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: top_c,
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: bot_c,
+                },
+            ];
+            unsafe {
+                let collection = dc.CreateGradientStopCollection(
+                    &stops,
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                    D2D1_EXTEND_MODE_CLAMP,
+                    D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
+                )?;
+                let grad = dc.CreateLinearGradientBrush(
+                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: Vector2 {
+                            X: 0.0,
+                            Y: tile.top,
+                        },
+                        endPoint: Vector2 {
+                            X: 0.0,
+                            Y: tile.bottom,
+                        },
+                    },
+                    None,
+                    &collection,
+                )?;
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: tile,
+                    radiusX: radius,
+                    radiusY: radius,
+                };
+                dc.FillRoundedRectangle(&rr, &grad);
+                let rim = dc.CreateSolidColorBrush(&rim_c, None)?;
+                dc.DrawRoundedRectangle(&rr, &rim, (size * 0.018).max(1.0), None);
+
+                let inner = tile_s * 0.68;
+                let offset = (size - inner) * 0.5;
+                let dest = D2D_RECT_F {
+                    left: offset,
+                    top: offset,
+                    right: offset + inner,
+                    bottom: offset + inner,
+                };
+                draw_image_in(dc, icon, dest, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Renders a modern macOS-inspired Finder squircle icon for File Explorer.
+    pub fn finder_brush(&self, side: u32) -> Result<CompositionSurfaceBrush> {
+        let size = side as f32;
+        self.draw(side, side, |dc| {
+            let inset = size * 0.08;
+            let tile_s = size - 2.0 * inset;
+            let radius = tile_s * 0.225;
+            let tile = D2D_RECT_F {
+                left: inset,
+                top: inset,
+                right: size - inset,
+                bottom: size - inset,
+            };
+            let stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: rgb(0.32, 0.74, 1.0, 1.0),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: rgb(0.11, 0.44, 0.95, 1.0),
+                },
+            ];
+            unsafe {
+                let collection = dc.CreateGradientStopCollection(
+                    &stops,
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_COLOR_SPACE_SRGB,
+                    D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                    D2D1_EXTEND_MODE_CLAMP,
+                    D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
+                )?;
+                let blue = dc.CreateLinearGradientBrush(
+                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: Vector2 {
+                            X: 0.0,
+                            Y: tile.top,
+                        },
+                        endPoint: Vector2 {
+                            X: 0.0,
+                            Y: tile.bottom,
+                        },
+                    },
+                    None,
+                    &collection,
+                )?;
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: tile,
+                    radiusX: radius,
+                    radiusY: radius,
+                };
+                dc.FillRoundedRectangle(&rr, &blue);
+
+                // Right light-frost face half
+                let light = dc.CreateSolidColorBrush(&rgb(0.92, 0.96, 1.0, 0.94), None)?;
+                let right_half = D2D_RECT_F {
+                    left: inset + tile_s * 0.48,
+                    top: tile.top,
+                    right: tile.right,
+                    bottom: tile.bottom,
+                };
+                dc.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: right_half,
+                        radiusX: radius,
+                        radiusY: radius,
+                    },
+                    &light,
+                );
+                // Minimalist eyes + smile
+                let ink = dc.CreateSolidColorBrush(&rgb(0.10, 0.18, 0.34, 0.92), None)?;
+                let eye_w = (tile_s * 0.075).max(1.8);
+                let eye_h = (tile_s * 0.16).max(3.5);
+                let eye_y = inset + tile_s * 0.31;
+                for ex in [inset + tile_s * 0.27, inset + tile_s * 0.66] {
+                    dc.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: ex,
+                                top: eye_y,
+                                right: ex + eye_w,
+                                bottom: eye_y + eye_h,
+                            },
+                            radiusX: eye_w * 0.5,
+                            radiusY: eye_w * 0.5,
+                        },
+                        &ink,
+                    );
+                }
+                let smile_y = inset + tile_s * 0.67;
+                let stroke_w = (tile_s * 0.055).max(1.8);
+                dc.DrawLine(
+                    Vector2 {
+                        X: inset + tile_s * 0.26,
+                        Y: smile_y,
+                    },
+                    Vector2 {
+                        X: inset + tile_s * 0.50,
+                        Y: smile_y + tile_s * 0.07,
+                    },
+                    &ink,
+                    stroke_w,
+                    None,
+                );
+                dc.DrawLine(
+                    Vector2 {
+                        X: inset + tile_s * 0.50,
+                        Y: smile_y + tile_s * 0.07,
+                    },
+                    Vector2 {
+                        X: inset + tile_s * 0.74,
+                        Y: smile_y,
+                    },
+                    &ink,
+                    stroke_w,
+                    None,
+                );
+                let rim = dc.CreateSolidColorBrush(&rgb(1.0, 1.0, 1.0, 0.32), None)?;
+                dc.DrawRoundedRectangle(&rr, &rim, (size * 0.02).max(1.0), None);
+            }
+            Ok(())
+        })
+    }
+
     /// A surface holding `image` at its own size, to be shared by many brushes.
     pub fn image_surface(&self, image: &IconImage) -> Result<CompositionDrawingSurface> {
         self.draw_surface(image.width, image.height, |dc| {

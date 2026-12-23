@@ -42,19 +42,19 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 "#;
 
 fn main() {
-    println!("cargo:rerun-if-changed=../../assets/brand/muelle.ico");
+    println!("cargo:rerun-if-changed=../../assets/brand/kirlo.ico");
     println!("cargo:rerun-if-changed=build.rs");
     let mut resources = winresource::WindowsResource::new();
-    resources.set_icon("../../assets/brand/muelle.ico");
+    resources.set_icon("../../assets/brand/kirlo.ico");
     // Code signing checks that every signed file names the same product.
-    resources.set("ProductName", "Muelle");
-    resources.set("FileDescription", "Muelle dock");
+    resources.set("ProductName", "Kirlo");
+    resources.set("FileDescription", "Kirlo dock");
     // Complete publisher details: unsigned programs with blank ones are what
     // antivirus heuristics distrust most (issue #82).
-    resources.set("CompanyName", "Muelle");
-    resources.set("LegalCopyright", "Copyright (c) 2026 Muelle contributors");
+    resources.set("CompanyName", "Kirlo");
+    resources.set("LegalCopyright", "Copyright (c) 2026 Kirlo contributors");
     resources.set("OriginalFilename", "muelle.exe");
-    resources.set("InternalName", "muelle");
+    resources.set("InternalName", "kirlo");
     // Ensure Microsoft.Windows.Common-Controls 6.0.0.0 is declared so shell
     // extensions (like utshellext.dll) find modern exports like LoadIconWithScaleDown
     // (ordinal 381) instead of failing on comctl32 v5 (issue #23).

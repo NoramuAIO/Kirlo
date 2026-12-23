@@ -82,15 +82,17 @@ struct ShellWindowInspect {
 }
 
 fn core_window_class_matches(hwnd: HWND) -> bool {
-    const TARGET: &str = "Windows.UI.Core.CoreWindow";
-    let mut buf = [0u16; 48];
+    let mut buf = [0u16; 64];
     // SAFETY: Bounded stack buffer filled by Win32 GetClassNameW.
     let len = unsafe { GetClassNameW(hwnd, &mut buf) };
     if len <= 0 {
         return false;
     }
-    let slice = &buf[..(len as usize).min(buf.len())];
-    slice.iter().copied().eq(TARGET.encode_utf16())
+    let class = String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]);
+    matches!(
+        class.as_str(),
+        "Windows.UI.Core.CoreWindow" | "ControlCenterWindow" | "XamlExplorerHostIslandWindow"
+    )
 }
 
 fn is_shell_notification_host(hwnd: HWND) -> bool {
@@ -789,17 +791,60 @@ fn try_invoke_in_open_windows(item: &NotificationItem, action: Option<&ToastActi
     .unwrap_or(false)
 }
 
-fn open_toast_app(app_id: &str) -> bool {
+pub(crate) fn open_notification_app(item: &NotificationItem) -> bool {
+    open_toast_app(&item.app_id, &item.app_name)
+}
+
+fn open_toast_app(app_id: &str, app_name: &str) -> bool {
+    crate::launcher::allow_foreground();
     let trimmed = app_id.trim();
-    if trimmed.is_empty() {
-        return false;
+    if !trimmed.is_empty() {
+        if trimmed.contains('!') && !trimmed.to_ascii_lowercase().starts_with("shell:") {
+            let target = format!("shell:AppsFolder\\{trimmed}");
+            if crate::launcher::open(&target).is_ok() {
+                return true;
+            }
+        }
+        if crate::apps::is_filesystem_or_uri(trimmed) && crate::launcher::open(trimmed).is_ok() {
+            return true;
+        }
     }
-    let target = if trimmed.contains('!') && !trimmed.starts_with("shell:") {
-        format!("shell:AppsFolder\\{trimmed}")
-    } else {
-        trimmed.to_owned()
-    };
-    crate::launcher::open(&target).is_ok()
+    // Resolve desktop/Store apps by installed catalog match against app_id or app_name.
+    let installed = crate::apps::enumerate_installed_apps();
+    let id_lower = trimmed.to_ascii_lowercase();
+    let name_fold = crate::apps::fold_search_text(app_name.trim());
+    let matched = installed
+        .iter()
+        .find(|entry| {
+            !id_lower.is_empty()
+                && (entry.id.eq_ignore_ascii_case(trimmed)
+                    || entry
+                        .id
+                        .to_ascii_lowercase()
+                        .ends_with(&format!("\\{id_lower}")))
+        })
+        .or_else(|| {
+            (!name_fold.is_empty()).then(|| {
+                installed
+                    .iter()
+                    .find(|entry| crate::apps::fold_search_text(&entry.name) == name_fold)
+                    .or_else(|| {
+                        installed.iter().find(|entry| {
+                            let ef = crate::apps::fold_search_text(&entry.name);
+                            ef.contains(&name_fold) || name_fold.contains(&ef)
+                        })
+                    })
+            })?
+        });
+    if let Some(entry) = matched
+        && crate::launcher::open(&entry.id).is_ok()
+    {
+        return true;
+    }
+    if !trimmed.is_empty() {
+        return crate::launcher::open(trimmed).is_ok();
+    }
+    false
 }
 
 /// Invokes a real toast action button (or alarm dismiss) via protocol launch,
@@ -865,7 +910,7 @@ pub(crate) fn invoke_toast_action(
         b.activation_type.is_empty() || b.activation_type.eq_ignore_ascii_case("foreground")
     });
     if is_foreground {
-        return open_toast_app(&item.app_id);
+        return open_toast_app(&item.app_id, &item.app_name);
     }
 
     false

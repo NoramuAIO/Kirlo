@@ -5,7 +5,7 @@ pub mod apps;
 pub mod audio_mixer;
 pub mod autostart;
 pub mod browser_profiles;
-mod command_line;
+pub mod command_line;
 pub mod config_watch;
 pub mod control_center;
 pub mod dock_link;

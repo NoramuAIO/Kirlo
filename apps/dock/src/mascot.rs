@@ -37,9 +37,11 @@ use windows::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         System::{LibraryLoader::GetModuleHandleW, WinRT::Composition::ICompositorDesktopInterop},
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SW_SHOWNOACTIVATE,
-            ShowWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+            CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, RegisterClassW,
+            SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowDisplayAffinity,
+            SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WNDCLASSW, WS_EX_LAYERED,
+            WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+            WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
     core::{HSTRING, Interface, h, w},
@@ -1552,15 +1554,27 @@ pub struct Mascot {
 
 impl Mascot {
     /// `character` plays `act` at `place`. `scale` is the monitor's (1.0 at
-    /// 100 %).
+    /// 100 %). `owner` keeps the mascot above the Dock or Menu Bar when they
+    /// raise themselves, and `exclude_from_capture` hides the overlay from
+    /// screenshots and screen recordings.
     pub fn play(
         gfx: &Gfx,
         character: Character,
         act: Act,
         place: Place,
         scale: f32,
+        owner: Option<HWND>,
+        exclude_from_capture: bool,
     ) -> Option<Self> {
-        match Self::build(gfx, character, act, place, scale) {
+        match Self::build(
+            gfx,
+            character,
+            act,
+            place,
+            scale,
+            owner,
+            exclude_from_capture,
+        ) {
             Ok(mascot) => Some(mascot),
             Err(error) => {
                 muelle_shell::log::line(&format!("mascota: {error:#}"));
@@ -1569,7 +1583,15 @@ impl Mascot {
         }
     }
 
-    fn build(gfx: &Gfx, character: Character, act: Act, place: Place, scale: f32) -> Result<Self> {
+    fn build(
+        gfx: &Gfx,
+        character: Character,
+        act: Act,
+        place: Place,
+        scale: f32,
+        owner: Option<HWND>,
+        exclude_from_capture: bool,
+    ) -> Result<Self> {
         let placement::Geometry {
             rect,
             turn,
@@ -1580,7 +1602,7 @@ impl Mascot {
         } = placement::Geometry::new(character, place, scale);
         let script = Script::new(act, turn.width, crab.0);
 
-        let hwnd = create_window(rect, None)?;
+        let hwnd = create_window(rect, owner, exclude_from_capture)?;
         let built = || -> Result<(DesktopWindowTarget, ContainerVisual, SpriteVisual)> {
             // SAFETY: `hwnd` is the live window created above.
             let target = unsafe {
@@ -1627,6 +1649,22 @@ impl Mascot {
             cell,
             last_poke: None,
         })
+    }
+
+    /// Re-asserts TOPMOST z-order above the Dock/Menu Bar without taking focus.
+    pub fn raise(&self) {
+        // SAFETY: Our own live window; no focus or geometry change.
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
     }
 
     /// `true` once the act is over and the crab can go.
@@ -1919,9 +1957,25 @@ fn sprite(gfx: &Gfx, image: &IconImage) -> Result<SpriteVisual> {
     Ok(sprite)
 }
 
-/// `owner`, when given, keeps the window above it (the menu bar, which
+/// Applies or clears `WDA_EXCLUDEFROMCAPTURE` on a mascot window.
+pub(crate) fn apply_capture_affinity(hwnd: HWND, exclude_from_capture: bool) {
+    // SAFETY: Our own live top-level window. Fails harmlessly on Windows builds
+    // older than 2004, leaving the window visible in captures.
+    unsafe {
+        let _ = SetWindowDisplayAffinity(
+            hwnd,
+            if exclude_from_capture {
+                WDA_EXCLUDEFROMCAPTURE
+            } else {
+                WDA_NONE
+            },
+        );
+    }
+}
+
+/// `owner`, when given, keeps the window above it (the dock or menu bar, which
 /// raises itself whenever it redraws).
-fn create_window(rect: RECT, owner: Option<HWND>) -> Result<HWND> {
+fn create_window(rect: RECT, owner: Option<HWND>, exclude_from_capture: bool) -> Result<HWND> {
     static CLASS: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     let class = w!("MuelleMascot");
     // SAFETY: The class is registered once; the window is destroyed by
@@ -1937,7 +1991,7 @@ fn create_window(rect: RECT, owner: Option<HWND>) -> Result<HWND> {
             });
         });
         // Click-through: the crab never takes a click from what is under it.
-        Ok(CreateWindowExW(
+        let hwnd = CreateWindowExW(
             WS_EX_LAYERED
                 | WS_EX_TRANSPARENT
                 | WS_EX_NOREDIRECTIONBITMAP
@@ -1955,7 +2009,9 @@ fn create_window(rect: RECT, owner: Option<HWND>) -> Result<HWND> {
             None,
             Some(instance.into()),
             None,
-        )?)
+        )?;
+        apply_capture_affinity(hwnd, exclude_from_capture);
+        Ok(hwnd)
     }
 }
 

@@ -83,7 +83,7 @@ impl App {
         }
         self.render()
     }
-    pub(super) fn close_weather_popup(&mut self) {
+    pub(in crate::app) fn close_weather_popup(&mut self) {
         let released = self.weather.popup.is_some();
         self.weather.popup = None;
         if released {

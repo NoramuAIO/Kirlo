@@ -25,6 +25,11 @@ impl App {
         if !self.config.alt_tab_custom || !self.detailed.alt_tab.custom_enabled {
             set_alt_tab_active(false);
             self.alt_tab = None;
+            if self.switching {
+                self.switching = false;
+                let _ = self.stop_following();
+                let _ = self.hide_if_unused();
+            }
             return Ok(None);
         }
         match kind {
@@ -106,6 +111,7 @@ impl App {
                                 set_alt_tab_active(false);
                                 self.switching = false;
                                 let _ = self.stop_following();
+                                self.hide_if_unused()?;
                             } else if let Some(hwnd) = switcher.selected_hwnd() {
                                 let _ = self.point_dock_at_hwnd(hwnd);
                             }
@@ -200,6 +206,11 @@ impl App {
         if !self.config.alt_tab_custom || !self.detailed.alt_tab.custom_enabled {
             self.alt_tab = None;
             set_alt_tab_active(false);
+            if self.switching {
+                self.switching = false;
+                let _ = self.stop_following();
+                let _ = self.hide_if_unused();
+            }
             return Ok(());
         }
         let look = crate::appearance::alt_tab();

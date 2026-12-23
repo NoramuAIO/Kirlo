@@ -235,6 +235,10 @@ export interface LocatedWeather extends WeatherLocation {
 }
 export type WeatherLocationMode = "auto" | "city";
 export type WeatherTemperatureUnit = "celsius" | "fahrenheit";
+export type WeatherStyle = "sky" | "glass" | "compact";
+export type AiUsageStyle = "detailed" | "simple";
+export type IconStyle = "native" | "squircleLight" | "squircleDark" | "tinted";
+export type ExplorerIcon = "windows" | "finder";
 export interface WeatherCity { label: string; latitudeE2: number; longitudeE2: number; timezone?: string | null }
 
 /** Mirrors `muelle_config::Config`. */
@@ -244,6 +248,7 @@ export interface Config {
   recent: string[];
   autoHide: boolean;
   smartHide: boolean;
+  dockReserveSpace?: boolean;
   iconSize: number;
   magnification: boolean;
   magnifiedSize: number;
@@ -275,7 +280,13 @@ export interface Config {
   menuBarAutoHide: boolean;
   menuBarSmartHide?: boolean;
   aiUsage: boolean;
+  aiUsageMenuBarStyle?: AiUsageStyle;
+  aiUsageDock?: boolean;
+  aiUsageDockPosition?: DockWidgetPosition;
+  aiUsageDockStyle?: AiUsageStyle;
   menuBarMusic: boolean;
+  musicVisualizer?: boolean;
+  menuBarShelf?: boolean;
   menuBarIslandStyle: IslandStyle;
   /** Expand the music or AI usage island automatically on pointer hover. */
   menuBarIslandHoverExpand?: boolean;
@@ -297,6 +308,8 @@ export interface Config {
   startMenuPrioritizeFrequent?: boolean;
   startMenuShowPinned?: boolean;
   startMenuPinnedScroll?: boolean;
+  startMenuPinnedRows?: number;
+  startMenuPinnedTop?: boolean;
   startMenuPinnedMax?: number;
   startMenuPinned?: string[] | null;
   startMenuContextMenu?: StartContextMenuConfig;
@@ -325,7 +338,14 @@ export interface Config {
   menuBarClockTarget: string | null;
   accessoryBattery: boolean;
   weather?: boolean;
+  weatherStyle?: WeatherStyle;
   weatherPosition?: DockWidgetPosition;
+  dockShimmer?: boolean;
+  separatePinned?: boolean;
+  iconStyle?: IconStyle;
+  explorerIcon?: ExplorerIcon;
+  showDesktopCorner?: boolean;
+  mascotExcludeFromCapture?: boolean;
   dockClock?: boolean;
   dockClockPosition?: DockWidgetPosition;
   dockStatusItems?: DockStatusItemsConfig;
@@ -481,3 +501,6 @@ export const setWallpaperSlideshow = async (enabled: boolean, intervalMinutes: n
   return state;
 };
 export const installUpdate = () => invoke<void>("install_update");
+export const exportSettingsJson = () => invoke<string>("export_settings_json");
+export const importSettingsJson = (raw: string) => invoke<Config>("import_settings_json", { raw });
+export const buildDiagnostics = () => invoke<string>("build_diagnostics");

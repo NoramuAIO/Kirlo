@@ -337,6 +337,7 @@ pub struct CategoryWidget {
     prioritize_frequent: bool,
     pub search_open: bool,
     pub query: String,
+    query_selected_all: bool,
     scroll_offset: f32,
     scroll_visual: Option<ContainerVisual>,
     selected_index: Option<usize>,
@@ -421,6 +422,7 @@ impl CategoryWidget {
             prioritize_frequent,
             search_open: false,
             query: String::new(),
+            query_selected_all: false,
             scroll_offset: 0.0,
             scroll_visual: None,
             selected_index: None,
@@ -624,8 +626,24 @@ impl CategoryWidget {
         self.rebuild(gfx)
     }
 
+    pub fn select_all_query(&mut self, gfx: &Gfx) -> Result<()> {
+        if self.query.is_empty() {
+            return Ok(());
+        }
+        self.search_open = true;
+        self.query_selected_all = true;
+        self.rebuild(gfx)
+    }
+
     pub fn push_char(&mut self, gfx: &Gfx, ch: char) -> Result<()> {
-        if ch.is_control() || self.query.chars().count() >= 48 {
+        if ch.is_control() {
+            return Ok(());
+        }
+        if self.query_selected_all {
+            self.query.clear();
+            self.query_selected_all = false;
+        }
+        if self.query.chars().count() >= 48 {
             return Ok(());
         }
         self.search_open = true;
@@ -636,6 +654,10 @@ impl CategoryWidget {
     }
 
     pub fn backspace(&mut self, gfx: &Gfx) -> Result<()> {
+        if self.query_selected_all {
+            self.query_selected_all = false;
+            return self.clear_search(gfx);
+        }
         if self.query.pop().is_none() {
             return Ok(());
         }
@@ -645,6 +667,7 @@ impl CategoryWidget {
     }
 
     pub fn clear_search(&mut self, gfx: &Gfx) -> Result<()> {
+        self.query_selected_all = false;
         if self.query.is_empty() {
             return Ok(());
         }
@@ -829,6 +852,21 @@ impl CategoryWidget {
                 self.query.as_str()
             };
             let qb = gfx.text_brush_fitted(qtext, self.scale, 13.0, false, ink, avail)?;
+            if self.query_selected_all && !self.query.is_empty() {
+                let sel_rect = rect_f(
+                    sb.left as f32 + px(36.0),
+                    sb.top as f32 + (bh - qb.height - px(6.0)) * 0.5,
+                    (qb.width + px(6.0)).min(avail + px(6.0)),
+                    qb.height + px(6.0),
+                );
+                let sel_color = windows::UI::Color {
+                    A: 96,
+                    R: accent_rgba.R,
+                    G: accent_rgba.G,
+                    B: accent_rgba.B,
+                };
+                add_rounded_box(c, &layers, sel_rect, px(4.0), sel_color)?;
+            }
             add_sprite(
                 c,
                 &layers,
@@ -1111,9 +1149,35 @@ unsafe extern "system" fn cat_window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LP
             return LRESULT(0);
         }
         WM_KEYDOWN => {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{
+                GetKeyState, VK_CONTROL, VK_DELETE, VK_MENU,
+            };
             let vk = w.0 as u16;
+            let (ctrl, alt) = unsafe {
+                (
+                    GetKeyState(i32::from(VK_CONTROL.0)) < 0,
+                    GetKeyState(i32::from(VK_MENU.0)) < 0,
+                )
+            };
+            if ctrl && !alt && vk == b'A' as u16 {
+                post_window_event(
+                    POPUP_EVENT,
+                    hwnd,
+                    0x2_0000_0000_isize + (crate::start_menu::KEY_SELECT_ALL as isize),
+                );
+                return LRESULT(0);
+            }
+            if ctrl && !alt && vk == VK_BACK.0 {
+                post_window_event(
+                    POPUP_EVENT,
+                    hwnd,
+                    0x2_0000_0000_isize + (crate::start_menu::KEY_CLEAR_ALL as isize),
+                );
+                return LRESULT(0);
+            }
             if vk == VK_ESCAPE.0
                 || vk == VK_BACK.0
+                || vk == VK_DELETE.0
                 || vk == VK_RETURN.0
                 || vk == VK_LEFT.0
                 || vk == VK_RIGHT.0

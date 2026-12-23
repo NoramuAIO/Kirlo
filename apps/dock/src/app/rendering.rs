@@ -71,18 +71,25 @@ impl App {
             members: Vec::new(),
         };
 
-        let mut entries: Vec<Entry> = self
-            .roster
-            .apps()
-            .iter()
-            .map(|app| match self.roster.group(&app.id) {
+        let mut entries: Vec<Entry> = Vec::with_capacity(self.roster.apps().len() + 6);
+        let mut saw_pinned = false;
+        let mut inserted_pinned_sep = false;
+        for app in self.roster.apps() {
+            let is_pinned = self.roster.is_pinned(&app.id) || self.roster.group(&app.id).is_some();
+            if is_pinned {
+                saw_pinned = true;
+            } else if self.config.separate_pinned && saw_pinned && !inserted_pinned_sep {
+                entries.push(separator());
+                inserted_pinned_sep = true;
+            }
+            entries.push(match self.roster.group(&app.id) {
                 Some(group) => Entry {
                     members: group.apps.clone(),
                     ..icon(&app.id, Role::Group, app.running)
                 },
                 None => icon(&app.id, Role::App, app.running),
-            })
-            .collect();
+            });
+        }
         if self.config.show_start {
             entries.insert(0, icon(START_ID, Role::Start, false));
         }
@@ -220,8 +227,9 @@ impl App {
         let edge = self.position();
         let snap = self.dock_status_snapshot();
         let scaled_icon = (self.config.icon_size as f32) * monitor.scale;
+        let effective_status_items = self.effective_dock_status_items();
         let status_lengths = crate::dock_status::slot_lengths(
-            self.config.dock_status_items,
+            effective_status_items,
             snap,
             scaled_icon,
             monitor.scale,
@@ -236,6 +244,7 @@ impl App {
             bin_full: self.bin_full,
             auto_hide: self.config.auto_hide,
             smart_hide: self.config.smart_hide,
+            reserve_space: self.config.dock_reserve_space,
             icon_size: self.config.icon_size,
             density: self.config.dock_density,
             max_scale: self.config.max_scale(),
@@ -244,7 +253,7 @@ impl App {
             weather_pos: self.config.weather_position,
             dock_clock: self.config.dock_clock,
             dock_clock_pos: self.config.dock_clock_position,
-            status_items: self.config.dock_status_items,
+            status_items: effective_status_items,
             status_lengths_bits: status_lengths.map(f32::to_bits),
             corner_radius_bits: self.detailed.dock.corner_radius_px.to_bits(),
             glass_opacity_bits: self.detailed.dock.glass_opacity.to_bits(),
@@ -266,6 +275,10 @@ impl App {
                 .flatten(),
             magnification_range_bits: self.detailed.dock.magnification_range_px.to_bits(),
             icon_gap_mult_bits: self.detailed.dock.icon_gap_multiplier.to_bits(),
+            show_separators: self.detailed.dock.show_separators,
+            dock_shimmer: self.config.dock_shimmer,
+            icon_style: self.config.icon_style,
+            explorer_icon: self.config.explorer_icon,
             entries: self.current_entries(),
         };
         if self.stage.as_ref().is_some_and(|stage| stage.key == key) {
@@ -318,6 +331,7 @@ impl App {
             clock: key.dock_clock,
             clock_pos: key.dock_clock_pos,
             status_lengths: key.status_lengths_bits.map(f32::from_bits),
+            show_separators: key.show_separators,
         };
         let make_layout = |metrics: &Metrics| {
             let mut dock = layout(&kinds, metrics);
@@ -417,11 +431,13 @@ impl App {
             }
         }
         let frame = DockFrame::new(edge, (dock_x, dock_y), dock.height);
-        // A hidden dock leaves the whole screen to maximized windows.
-        let strip = if self.config.hides_automatically() {
-            0
+        // Reserve a work-area strip only when Always visible is active AND
+        // the user opted into reserving screen space; otherwise maximized
+        // windows fill the entire screen cleanly behind the floating Dock.
+        let strip = if self.config.reserves_dock_space() {
+            (dock.height + margin + px(FLOAT_MARGIN)) as i32
         } else {
-            (dock.height + margin) as i32
+            0
         };
         // The resting dock's box on screen: across the edge it is as deep as
         // the layout is tall.
@@ -581,6 +597,8 @@ impl App {
             magnifier,
             icon: metrics.icon,
             gap: metrics.gap,
+            separator_width: metrics.separator_width,
+            separator_margin: metrics.separator_margin,
             scale,
             frame,
             window_frame,
@@ -627,7 +645,7 @@ impl App {
         self.render()?;
         // Last: reserving space is a synchronous call to Explorer (40-60 ms
         // measured), and the dock is already on screen meanwhile.
-        let automatic = self.config.hides_automatically();
+        let reserves = self.config.reserves_dock_space();
         let side = match edge {
             DockEdge::Bottom => Edge::Bottom,
             DockEdge::Left => Edge::Left,
@@ -637,7 +655,11 @@ impl App {
             // Only reserve an OS AppBar strip along Bottom; ABE_LEFT / ABE_RIGHT causes
             // Windows Explorer desktop icon reflow and work-area corruption with Menu Bar.
             // Side docks still clamp maximized/snapped windows cleanly via `dock_clearance`.
-            let bar_strip = if side == Edge::Bottom { strip } else { 0 };
+            let bar_strip = if reserves && side == Edge::Bottom {
+                strip
+            } else {
+                0
+            };
             let reservation = if bar_strip <= 0 {
                 primary_monitor().map_or(screen, |primary| primary.screen)
             } else {
@@ -645,7 +667,7 @@ impl App {
             };
             appbar.reserve(side, reservation, bar_strip);
         }
-        let next_clearance = (!automatic)
+        let next_clearance = reserves
             .then(|| tracker::dock_strip_rect(side, screen, strip).map(|r| (side, r, screen)))
             .flatten();
         if self.dock_clearance != next_clearance {
@@ -669,8 +691,8 @@ impl App {
         let visible = !self.fullscreen;
         place(self.visual, &stage.window_zone, visible)?;
         // Preserve the expanded input area if the cursor is already over the
-        // dock (for example, after launching an app with a dock click).
-        let input_zone = if self.hovering || self.drag.is_some() {
+        // dock or a click press is in progress.
+        let input_zone = if self.hovering || self.drag.is_some() || self.press.is_some() {
             &stage.hover_zone
         } else if self.config.hides_automatically() && self.slide.target == 1.0 {
             &stage.edge_zone
@@ -687,6 +709,7 @@ impl App {
         for card in self.dock_status.cards.iter().flatten() {
             card.raise();
         }
+        self.raise_mascot();
         Ok(())
     }
 
@@ -719,6 +742,7 @@ impl App {
         for card in self.dock_status.cards.iter().flatten() {
             card.raise();
         }
+        self.raise_mascot();
     }
 
     pub(super) fn schedule_trim(&self) {
@@ -860,6 +884,7 @@ impl App {
                 stage.icon,
                 stage.scale,
             ),
+            show_separators: stage.key.show_separators,
         };
         let (span_start, span_end, dock_origin_along) = if stage.frame.edge.is_vertical() {
             (
@@ -883,6 +908,8 @@ impl App {
             dock_height: stage.layout.height,
             icon: stage.icon,
             gap: stage.gap,
+            separator_width: stage.separator_width,
+            separator_margin: stage.separator_margin,
             rest_left: state.left,
             rest_right: state.right,
             span_start,
@@ -908,6 +935,7 @@ impl App {
             target,
             slide,
             snap: at_rest,
+            widget_dividers: &placed.dividers,
         })?;
 
         let visible = !self.fullscreen;

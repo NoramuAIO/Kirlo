@@ -224,6 +224,21 @@ impl Visuals {
         // profile check must not rebuild the Dock or upload the same avatar.
     }
 
+    /// Re-verifies every currently cached Dock visual against `IconCache` on disk
+    /// without flickering, picking up updated app logos or light/dark theme icons.
+    pub fn invalidate_all(&mut self) {
+        let ids: Vec<String> = self
+            .ready
+            .keys()
+            .map(|req| req.id.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        for id in ids {
+            self.invalidate(&id);
+        }
+    }
+
     pub fn avatar(&self, id: &str) -> Option<Rc<muelle_shell::icons::IconImage>> {
         self.avatars.get(id).cloned()
     }

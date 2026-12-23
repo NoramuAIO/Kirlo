@@ -233,8 +233,13 @@ pub(super) fn run_outside(outside: Outside) {
                     with_app("fijar en inicio", |app| app.toggle_start_pin(&app_id));
                 }
                 Some(ACT_PIN_DOCK) => {
-                    let dock_id = muelle_shell::pins::canonical_desktop_id(&app_id)
+                    let raw_id = muelle_shell::pins::canonical_desktop_id(&app_id)
                         .unwrap_or_else(|| app_id.clone());
+                    let dock_id = if raw_id.starts_with("shell:") || raw_id.contains("://") {
+                        raw_id
+                    } else {
+                        muelle_shell::tracker::normalize_id(&raw_id)
+                    };
                     let mut unpin_outside = None;
                     with_app("fijar en dock", |app| {
                         unpin_outside = app.toggle_dock_pin(&dock_id)?;
@@ -266,6 +271,7 @@ pub(super) fn run_outside(outside: Outside) {
                         app.start_menu = None;
                         app.hide_if_unused()
                     });
+                    let main_hwnd = super::lifecycle::main_window().0 as isize;
                     thread::Builder::new()
                         .name("muelle-uninstall".into())
                         .spawn(move || {
@@ -273,6 +279,17 @@ pub(super) fn run_outside(outside: Outside) {
                                 muelle_shell::apps::uninstall_app(&app_id, &app_name, direct)
                             {
                                 eprintln!("muelle: desinstalar: {err}");
+                            }
+                            if main_hwnd != 0 {
+                                // SAFETY: Posts a payload-free refresh notice to our UI window.
+                                unsafe {
+                                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                                        Some(windows::Win32::Foundation::HWND(main_hwnd as *mut _)),
+                                        super::START_APPS_CHANGED,
+                                        windows::Win32::Foundation::WPARAM(0),
+                                        windows::Win32::Foundation::LPARAM(0),
+                                    );
+                                }
                             }
                         })
                         .ok();

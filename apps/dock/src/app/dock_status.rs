@@ -108,8 +108,20 @@ impl App {
         self.dock_status.cards = [None, None, None, None];
     }
 
+    /// Returns the effective Dock status items config where AI Usage placement is
+    /// independently controlled by `ai_usage_dock` + `ai_usage_dock_position`.
+    pub(super) fn effective_dock_status_items(&self) -> DockStatusItemsConfig {
+        let mut items = self.config.dock_status_items;
+        items.ai_usage = if self.config.ai_usage_dock {
+            StatusItemPlacement::from_dock_position(self.config.ai_usage_dock_position)
+        } else {
+            StatusItemPlacement::Hidden
+        };
+        items
+    }
+
     fn dock_status_needs_telemetry(&self) -> bool {
-        let cfg = self.config.dock_status_items;
+        let cfg = self.effective_dock_status_items();
         let has_any_dock = StatusItemKind::ALL
             .into_iter()
             .any(|kind| kind.placement(cfg).dock_position().is_some());
@@ -121,14 +133,8 @@ impl App {
 
     pub(super) fn sync_fallback_status_watches(&mut self) {
         let hwnd = self.input.0 as isize;
-        let need_fallback_ai = self.config.ai_usage
-            && self
-                .config
-                .dock_status_items
-                .ai_usage
-                .dock_position()
-                .is_some()
-            && (self.menubar.is_none() || !self.config.dock_status_items.ai_usage.is_in_menu_bar());
+        let need_fallback_ai =
+            self.config.ai_usage_dock && (self.menubar.is_none() || !self.config.ai_usage);
         if need_fallback_ai {
             if self.dock_status.fallback_usage.is_none() {
                 let mut monitor = UsageMonitor::new(hwnd, AI_USAGE_CHANGED);
@@ -218,7 +224,7 @@ impl App {
 
         if let Some(bar) = &self.menubar {
             let mut snap = bar.status_snapshot();
-            snap.ai_usage_enabled = self.config.ai_usage;
+            snap.ai_usage_enabled = self.config.ai_usage_dock;
             snap.ai_usage_percent = top_ai.map(|(pct, _)| pct);
             snap.ai_usage_accent = top_ai.map(|(_, rgb)| rgb);
             self.dock_status.last_snap = snap;
@@ -241,7 +247,7 @@ impl App {
             volume,
             bluetooth_on,
             battery,
-            ai_usage_enabled: self.config.ai_usage,
+            ai_usage_enabled: self.config.ai_usage_dock,
             ai_usage_percent: top_ai.map(|(pct, _)| pct),
             ai_usage_accent: top_ai.map(|(_, rgb)| rgb),
         };
@@ -285,7 +291,7 @@ impl App {
     }
 
     pub(super) fn sync_ai_usage_popup(&mut self) -> Result<()> {
-        if !self.config.ai_usage {
+        if !self.config.ai_usage && !self.config.ai_usage_dock {
             self.ai_usage_popup = None;
             return Ok(());
         }
@@ -306,11 +312,16 @@ impl App {
             y: bar_bottom.saturating_sub(4),
         })
         .map_or(1.0, |m| m.scale);
-        let anchor = PopupAnchor::from_menu_bar_point(screen, anchor_x, bar_bottom);
+        let eff_bottom = if self.menu_bar_shown_bounds(screen).is_some() {
+            bar_bottom
+        } else {
+            screen.top
+        };
+        let anchor = PopupAnchor::from_menu_bar_point(screen, anchor_x, eff_bottom);
         self.toggle_ai_usage_popup(
             anchor,
             scale,
-            self.config.ai_usage_detail_mode.detailed_for_menu_bar(),
+            self.config.ai_usage_menu_bar_style == muelle_config::AiUsageStyle::Detailed,
         )
     }
 
@@ -323,7 +334,7 @@ impl App {
         if self.ai_usage_popup.take().is_some() {
             return Ok(());
         }
-        if !self.config.ai_usage {
+        if !self.config.ai_usage && !self.config.ai_usage_dock {
             return Ok(());
         }
         self.dismiss_floating_panels(false);
@@ -430,8 +441,11 @@ impl App {
 
     pub(super) fn dock_status_after_menu(&mut self, pointer: HWND) {
         for (slot, card_opt) in self.dock_status.cards.iter().enumerate() {
-            self.dock_status.hovering[slot] =
-                card_opt.as_ref().is_some_and(|card| card.hwnd() == pointer);
+            let inside = card_opt.as_ref().is_some_and(|card| card.hwnd() == pointer);
+            self.dock_status.hovering[slot] = inside;
+            if let Some(card) = card_opt {
+                card.track_after_menu(inside);
+            }
         }
     }
 
@@ -505,7 +519,7 @@ impl App {
             self.suspend_dock_status_views();
             return;
         };
-        let status_items = self.config.dock_status_items;
+        let status_items = self.effective_dock_status_items();
         let slots = [
             DockWidgetPosition::FarLeft,
             DockWidgetPosition::DockLeft,
@@ -740,7 +754,7 @@ impl App {
                     self.toggle_ai_usage_popup(
                         anchor,
                         scale,
-                        self.config.ai_usage_detail_mode.detailed_for_dock(),
+                        self.config.ai_usage_dock_style == muelle_config::AiUsageStyle::Detailed,
                     )?;
                     return Ok(None);
                 }
@@ -771,10 +785,13 @@ impl App {
                 MenuItem::Header(kind.label(t).to_owned()),
                 MenuItem::Separator,
             ];
-            let current = kind
-                .placement(self.config.dock_status_items)
-                .dock_position()
-                .unwrap_or(DockWidgetPosition::DockRight);
+            let current = if kind == StatusItemKind::AiUsage {
+                self.config.ai_usage_dock_position
+            } else {
+                kind.placement(self.config.dock_status_items)
+                    .dock_position()
+                    .unwrap_or(DockWidgetPosition::DockRight)
+            };
             dock_widgets::append_position_menu_items(&mut items, current);
             items.extend([
                 MenuItem::Separator,
@@ -801,13 +818,42 @@ impl App {
         kind: StatusItemKind,
         command: u32,
     ) -> Result<Option<Outside>> {
+        if command == CMD_STATUS_SETTINGS {
+            return Ok(Some(Outside::OpenSettings));
+        }
+        if kind == StatusItemKind::AiUsage {
+            if let Some(pos) = dock_widgets::position_from_command(command) {
+                self.config.ai_usage_dock = true;
+                self.config.ai_usage_dock_position = pos;
+                let mut map = serde_json::Map::new();
+                map.insert("aiUsageDock".to_owned(), serde_json::Value::Bool(true));
+                map.insert("aiUsageDockPosition".to_owned(), serde_json::to_value(pos)?);
+                let _ = muelle_config::update_preferences(&muelle_config::default_path(), map);
+            } else if command == CMD_STATUS_MENU_BAR {
+                self.config.ai_usage = true;
+                self.config.ai_usage_dock = false;
+                let mut map = serde_json::Map::new();
+                map.insert("aiUsage".to_owned(), serde_json::Value::Bool(true));
+                map.insert("aiUsageDock".to_owned(), serde_json::Value::Bool(false));
+                let _ = muelle_config::update_preferences(&muelle_config::default_path(), map);
+            } else if command == CMD_STATUS_HIDE {
+                self.config.ai_usage_dock = false;
+                let mut map = serde_json::Map::new();
+                map.insert("aiUsageDock".to_owned(), serde_json::Value::Bool(false));
+                let _ = muelle_config::update_preferences(&muelle_config::default_path(), map);
+            }
+            self.apply_menu_bar_setting();
+            self.refresh_dock()?;
+            self.place_windows()?;
+            self.render()?;
+            return Ok(None);
+        }
         let next = if let Some(pos) = dock_widgets::position_from_command(command) {
             Some(StatusItemPlacement::from_dock_position(pos))
         } else {
             match command {
                 CMD_STATUS_MENU_BAR => Some(StatusItemPlacement::MenuBar),
                 CMD_STATUS_HIDE => Some(StatusItemPlacement::Hidden),
-                CMD_STATUS_SETTINGS => return Ok(Some(Outside::OpenSettings)),
                 _ => None,
             }
         };

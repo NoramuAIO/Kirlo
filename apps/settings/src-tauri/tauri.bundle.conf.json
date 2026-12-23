@@ -5,10 +5,10 @@
     "targets": [
       "nsis"
     ],
-    "publisher": "Muelle",
-    "copyright": "Copyright (c) 2026 Muelle contributors",
+    "publisher": "Kirlo",
+    "copyright": "Copyright (c) 2026 Kirlo contributors",
     "homepage": "https://github.com/crafter-station/Muelle",
-    "shortDescription": "Dock estilo macOS para Windows",
+    "shortDescription": "Modern macOS-style dock and shell for Windows",
     "category": "Utility",
     "externalBin": [
       "binaries/muelle"

@@ -18,6 +18,22 @@ use windows::{
 /// Requires COM to be initialized on the calling thread.
 #[must_use]
 pub fn display_name(parsing_name: &str) -> String {
+    if parsing_name.contains("://")
+        && !parsing_name.to_ascii_lowercase().starts_with("shell:")
+        && !parsing_name
+            .to_ascii_lowercase()
+            .starts_with("ms-settings:")
+    {
+        if let Some((name, _)) = crate::apps::resolve_url_shortcut_info(parsing_name) {
+            return name;
+        }
+        if let Some(name) = shell_name(&format!("shell:AppsFolder\\{parsing_name}"))
+            .map(|n| n.trim().to_owned())
+            .filter(|n| !n.is_empty() && !n.contains("://"))
+        {
+            return name;
+        }
+    }
     file_description(parsing_name)
         .or_else(|| shell_name(parsing_name))
         .map(|name| name.trim().trim_end_matches(".exe").to_owned())

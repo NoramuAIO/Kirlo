@@ -536,6 +536,7 @@ mod tests {
             glass_opacity: 0.75,
             hiding_bg: None,
             hiding_opacity: None,
+            shimmer: false,
         };
         assert!(!dark_glass.prefers_dark_ink());
         assert_eq!(dark_glass.corner_radius(64.0, 1.5), 30.0);

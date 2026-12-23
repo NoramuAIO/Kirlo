@@ -173,6 +173,7 @@ pub enum CenterAction {
     ClearAll,
     OpenSettings,
     DismissItem(i64),
+    OpenItem(i64),
     InvokeAction(i64, usize),
     DismissEmpty,
     ZoomOutCalendar,
@@ -267,7 +268,11 @@ impl CenterLayout {
             .round();
         let width = width_px as i32;
         let pad = px(16.0);
-        let max_total_h = (anchor.max_height(pxi(BAR_GAP), pxi(SCREEN_MARGIN)) as f32).max(220.0);
+        let anchor_gap = match anchor.edge {
+            crate::popup_anchor::PopupEdge::Below => pxi(BAR_GAP),
+            _ => pxi(14.0),
+        };
+        let max_total_h = (anchor.max_height(anchor_gap, pxi(SCREEN_MARGIN)) as f32).max(220.0);
 
         let mut hits = Vec::new();
         let mut notif_items = Vec::new();
@@ -298,7 +303,7 @@ impl CenterLayout {
         };
 
         let notif_panel = if show_top {
-            let max_notif_h = (max_total_h - bottom_h - gap_between).max(px(140.0));
+            let max_notif_h = (max_total_h - bottom_h - gap_between).max(px(108.0));
             let header_h = px(HEADER_HEIGHT);
             let dnd_h = if dnd { px(DND_BANNER_HEIGHT) } else { 0.0 };
             let footer_h = px(FOOTER_HEIGHT);
@@ -354,7 +359,8 @@ impl CenterLayout {
                 for (index, &n_actions) in action_counts.iter().enumerate() {
                     let act_n = n_actions.min(3);
                     let card_h = if act_n > 0 { item_h + extra_h } else { item_h };
-                    notif_items.push((index, rect_f(pad, iy, width_px - 2.0 * pad, card_h)));
+                    let card_rect = rect_f(pad, iy, width_px - 2.0 * pad, card_h);
+                    notif_items.push((index, card_rect));
                     let cx = width_px - pad - px(8.0) - close_side;
                     let cy = iy + px(8.0);
                     hits.push(HitZone {
@@ -381,6 +387,12 @@ impl CenterLayout {
                             });
                         }
                     }
+                    // Clicking anywhere else on the notification card opens/focuses its app directly.
+                    hits.push(HitZone {
+                        rect: card_rect,
+                        action: CenterAction::OpenItem(index as i64),
+                        scrollable: true,
+                    });
                     iy += card_h + item_gap;
                 }
             }
@@ -553,7 +565,7 @@ impl CenterLayout {
         };
 
         let height = cursor_y.ceil() as i32;
-        let bounds = anchor.place(width, height, pxi(BAR_GAP), pxi(SCREEN_MARGIN));
+        let bounds = anchor.place(width, height, anchor_gap, pxi(SCREEN_MARGIN));
         Self {
             bounds,
             notif_panel,
@@ -595,6 +607,11 @@ impl CenterLayout {
                         CenterAction::DismissItem(index) => {
                             if let Some(item) = items.get(index as usize) {
                                 return Some(CenterAction::DismissItem(item.id));
+                            }
+                        }
+                        CenterAction::OpenItem(index) => {
+                            if let Some(item) = items.get(index as usize) {
+                                return Some(CenterAction::OpenItem(item.id));
                             }
                         }
                         CenterAction::InvokeAction(index, action_idx) => {

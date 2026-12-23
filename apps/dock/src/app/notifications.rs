@@ -68,10 +68,18 @@ impl App {
                 return Ok(None);
             }
             let effective_rect = anchor_rect.or_else(|| {
+                if !self.dock_is_shown() {
+                    return None;
+                }
                 self.dock_clock
                     .card
                     .as_ref()
                     .map(|c| c.key.placement.bounds)
+                    .or_else(|| {
+                        self.dock_status_screen_rect(
+                            crate::dock_status::StatusItemKind::Notifications,
+                        )
+                    })
             });
             let mon = effective_rect
                 .and_then(|r| {
@@ -93,19 +101,43 @@ impl App {
                     },
                     |stage| stage.frame.edge,
                 );
-                let anchor = if let Some(rect) = effective_rect {
+                let anchor = if let Some(mut rect) = effective_rect {
+                    // For in-dock Clock / Status widgets, expand the anchor outward to the
+                    // outer Dock glass edge (and hover-expanded rim) so the Calendar card
+                    // floats cleanly with a real gap above the Dock instead of touching it.
+                    let pad_px = (9.0 * mon.scale).round() as i32;
+                    if let Some(stage) = &self.stage {
+                        let dock = stage.rest_zone;
+                        match edge {
+                            muelle_core::frame::DockEdge::Bottom => {
+                                rect.top = rect.top.min(dock.top).min(rect.top - pad_px);
+                            }
+                            muelle_core::frame::DockEdge::Left => {
+                                rect.right = rect.right.max(dock.right).max(rect.right + pad_px);
+                            }
+                            muelle_core::frame::DockEdge::Right => {
+                                rect.left = rect.left.min(dock.left).min(rect.left - pad_px);
+                            }
+                        }
+                    } else {
+                        match edge {
+                            muelle_core::frame::DockEdge::Bottom => rect.top -= pad_px,
+                            muelle_core::frame::DockEdge::Left => rect.right += pad_px,
+                            muelle_core::frame::DockEdge::Right => rect.left -= pad_px,
+                        }
+                    }
                     PopupAnchor::from_dock_rect(mon.screen, rect, edge)
-                } else {
-                    let bar_bounds = self.menubar.as_ref().map_or(
-                        RECT {
-                            left: mon.screen.left,
-                            top: mon.screen.top,
-                            right: mon.screen.right,
-                            bottom: mon.screen.top + 8,
-                        },
-                        |bar| bar.bounds(),
-                    );
+                } else if let Some(bar_bounds) = self.menu_bar_shown_bounds(mon.screen) {
                     PopupAnchor::from_menu_bar(mon.screen, bar_bounds, true)
+                } else {
+                    let prefer_dock = self.config.dock_clock
+                        || self
+                            .config
+                            .dock_status_items
+                            .notifications
+                            .dock_position()
+                            .is_some();
+                    self.screen_edge_popup_anchor(mon.screen, prefer_dock, true)
                 };
                 let center = NotificationCenter::open(
                     &self.gfx,
@@ -250,6 +282,20 @@ impl App {
                         }
                         self.dismiss_notification_locally(id)?;
                     }
+                    CenterAction::OpenItem(id) => {
+                        let target_item = self
+                            .notif_center
+                            .as_ref()
+                            .and_then(|center| center.find_item(id));
+                        if let Some(item) = target_item {
+                            self.notif_center = None;
+                            let _ = self.hide_if_unused();
+                            if let Some(hwnds) = self.find_windows_for_notification(&item) {
+                                return Ok(Some(Outside::Activate(hwnds)));
+                            }
+                            notifications::open_notification_app_async(item);
+                        }
+                    }
                     CenterAction::InvokeAction(id, action_idx) => {
                         let target_item = self
                             .notif_center
@@ -258,13 +304,29 @@ impl App {
                         if let Some(item) = target_item
                             && let Some(btn) = item.actions.get(action_idx).cloned()
                         {
-                            notifications::invoke_toast_action_async(item, Some(btn.clone()));
-                            let closes_item =
-                                btn.arguments.to_ascii_lowercase().contains("dismiss")
-                                    || btn.arguments.to_ascii_lowercase().contains("snooze")
-                                    || btn.activation_type.eq_ignore_ascii_case("background")
-                                    || btn.activation_type.eq_ignore_ascii_case("system");
-                            if closes_item {
+                            let act_type = btn.activation_type.trim().to_ascii_lowercase();
+                            let args_lower = btn.arguments.trim().to_ascii_lowercase();
+                            let is_dismiss_like = args_lower.contains("dismiss")
+                                || args_lower.contains("snooze")
+                                || act_type == "background"
+                                || act_type == "system"
+                                || item.is_alarm_like();
+                            if act_type == "protocol" && !btn.arguments.trim().is_empty() {
+                                self.notif_center = None;
+                                let _ = self.hide_if_unused();
+                                return Ok(Some(Outside::Open(btn.arguments.trim().to_owned())));
+                            }
+                            if !is_dismiss_like {
+                                // Foreground / "Open <App>" buttons: activate the running app
+                                // or launch it directly without flashing Windows' native flyout.
+                                self.notif_center = None;
+                                let _ = self.hide_if_unused();
+                                if let Some(hwnds) = self.find_windows_for_notification(&item) {
+                                    return Ok(Some(Outside::Activate(hwnds)));
+                                }
+                                notifications::open_notification_app_async(item);
+                            } else {
+                                notifications::invoke_toast_action_async(item, Some(btn));
                                 self.dismiss_notification_locally(id)?;
                             }
                         }
@@ -441,10 +503,8 @@ impl App {
         if filtered.is_empty() {
             return Ok(());
         }
-        let top_inset = self
-            .menubar
-            .as_ref()
-            .map_or(0, |b| b.bounds().bottom - b.bounds().top);
+        let top_inset = muelle_shell::system::primary_monitor()
+            .map_or(0, |mon| self.menu_bar_shown_inset(mon.screen));
         let look = crate::appearance::notification_center();
         let next = crate::toast_notifications::ToastOverlay::push(
             self.toast_overlay.take(),
@@ -538,12 +598,12 @@ impl App {
                         self.toast_overlay = None;
                         crate::toast_notifications::arm_timer(self.input, false);
                         if self.config.menu_bar_notification_center
-                            && let Some(bar) = &self.menubar
                             && let Some(mon) = muelle_shell::system::primary_monitor()
+                            && let Some(bar_bounds) = self.menu_bar_shown_bounds(mon.screen)
                         {
                             return Ok(Some(Outside::ToggleNotificationCenter {
                                 screen: mon.screen,
-                                bar: bar.bounds(),
+                                bar: bar_bounds,
                             }));
                         }
                         return self.open_notification_center_from_dock(None);
@@ -554,5 +614,49 @@ impl App {
             _ => {}
         }
         Ok(None)
+    }
+
+    fn find_windows_for_notification(
+        &self,
+        item: &muelle_shell::notifications::NotificationItem,
+    ) -> Option<Vec<isize>> {
+        let id_lower = item.app_id.trim().to_ascii_lowercase();
+        let name_fold = muelle_shell::apps::fold_search_text(item.app_name.trim());
+        let mut matched: Vec<isize> = self
+            .windows
+            .iter()
+            .filter(|w| {
+                let wid = w.app_id.trim().to_ascii_lowercase();
+                if !id_lower.is_empty()
+                    && (wid == id_lower
+                        || wid.ends_with(&format!("\\{id_lower}"))
+                        || id_lower.ends_with(&format!("\\{wid}")))
+                {
+                    return true;
+                }
+                if name_fold.chars().count() >= 3 {
+                    let display = self
+                        .names
+                        .get(&w.app_id)
+                        .map(|s| muelle_shell::apps::fold_search_text(s))
+                        .unwrap_or_default();
+                    if !display.is_empty()
+                        && (display == name_fold
+                            || display.contains(&name_fold)
+                            || name_fold.contains(&display))
+                    {
+                        return true;
+                    }
+                }
+                false
+            })
+            .map(|w| w.hwnd)
+            .collect();
+        if matched.is_empty() {
+            None
+        } else {
+            matched.dedup();
+            Some(matched)
+        }
     }
 }

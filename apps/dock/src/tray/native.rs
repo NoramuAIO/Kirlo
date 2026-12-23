@@ -197,6 +197,7 @@ impl Client {
                     .cast::<IUIAutomationElement3>()?
                     .ShowContextMenu()
             } else {
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
                 button
                     .element
                     .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?

@@ -957,6 +957,24 @@ impl MenuBar {
         self.visible && (!self.auto_hide || self.revealed)
     }
 
+    /// Returns the Menu Bar bounds on `screen` only if a bar on that monitor is
+    /// currently visible (not auto-hidden, smart-hidden, or hidden for fullscreen).
+    #[must_use]
+    pub fn shown_bounds_on(&self, screen: RECT) -> Option<RECT> {
+        let on_screen = |bar_bounds: RECT| {
+            let cx = (bar_bounds.left + bar_bounds.right) / 2;
+            let cy = (bar_bounds.top + bar_bounds.bottom) / 2;
+            cx >= screen.left && cx < screen.right && cy >= screen.top && cy < screen.bottom
+        };
+        if self.shown() && on_screen(self.bounds) {
+            return Some(self.bounds);
+        }
+        self.mirrors
+            .iter()
+            .find(|mirror| mirror.shown() && on_screen(mirror.bounds))
+            .map(|mirror| mirror.bounds)
+    }
+
     /// The point under a status icon, while the bar shows: its centre and
     /// the bar's bottom edge, in screen pixels.
     pub(super) fn anchor(&self, item: Action) -> Option<POINT> {

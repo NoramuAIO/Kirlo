@@ -94,11 +94,11 @@ pub struct NotificationState {
 }
 
 impl NotificationState {
-    /// Returns the per-user state file under `%LOCALAPPDATA%\Muelle\notifications-state.json`.
+    /// Returns the per-user state file under `%LOCALAPPDATA%\Kirlo\notifications-state.json`.
     #[must_use]
     pub fn default_path() -> PathBuf {
         PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default())
-            .join("Muelle")
+            .join("Kirlo")
             .join("notifications-state.json")
     }
 
@@ -183,7 +183,7 @@ pub fn load_live() -> Vec<NotificationItem> {
 #[must_use]
 pub fn default_history_path() -> PathBuf {
     PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default())
-        .join("Muelle")
+        .join("Kirlo")
         .join("notifications-history.json")
 }
 
@@ -305,6 +305,16 @@ pub fn invoke_toast_action_async(item: NotificationItem, action: Option<ToastAct
         .name("muelle-toast-action".to_owned())
         .spawn(move || {
             let _ = crate::notifications_uia::invoke_toast_action(&item, action.as_ref());
+        });
+}
+
+/// Directly opens/activates the application associated with a notification item without
+/// triggering Windows' native Action Center flyout.
+pub fn open_notification_app_async(item: NotificationItem) {
+    let _ = std::thread::Builder::new()
+        .name("muelle-toast-open".to_owned())
+        .spawn(move || {
+            let _ = crate::notifications_uia::open_notification_app(&item);
         });
 }
 

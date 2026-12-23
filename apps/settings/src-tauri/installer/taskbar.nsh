@@ -33,9 +33,14 @@ Var MuelleDockStopped
   ; Preserve the calling installer's registers; the result has its own variable.
   System::Store "S"
   StrCpy $MuelleTaskbarRestored 1
-  ; No record means Muelle never took over, or its verified restorer already
-  ; completed. Do not alter another desktop tool's styles or guess a preference.
-  ${If} ${FileExists} "$LOCALAPPDATA\Muelle\taskbar-original"
+  ; Check both Kirlo and legacy Muelle taskbar recovery files.
+  StrCpy $R7 ""
+  ${If} ${FileExists} "$LOCALAPPDATA\Kirlo\taskbar-original"
+    StrCpy $R7 "$LOCALAPPDATA\Kirlo\taskbar-original"
+  ${ElseIf} ${FileExists} "$LOCALAPPDATA\Muelle\taskbar-original"
+    StrCpy $R7 "$LOCALAPPDATA\Muelle\taskbar-original"
+  ${EndIf}
+  ${If} $R7 != ""
     System::Call 'user32::FindWindowW(w "Shell_TrayWnd", p 0)p.r1'
     StrCpy $5 $1
     ${If} $1 <> 0
@@ -50,7 +55,7 @@ Var MuelleDockStopped
       !insertmacro MUELLE_REVEAL_TASKBAR
     ${Loop}
     ClearErrors
-    FileOpen $0 "$LOCALAPPDATA\Muelle\taskbar-original" r
+    FileOpen $0 "$R7" r
     ${If} ${Errors}
       StrCpy $MuelleTaskbarRestored 0
     ${Else}
@@ -100,7 +105,7 @@ Var MuelleDockStopped
     ${EndIf}
     ${If} $MuelleTaskbarRestored = 1
       ClearErrors
-      Delete "$LOCALAPPDATA\Muelle\taskbar-original"
+      Delete "$R7"
       ${If} ${Errors}
         StrCpy $MuelleTaskbarRestored 0
       ${EndIf}

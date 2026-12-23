@@ -291,6 +291,28 @@ impl StatusCapsule {
         self.hwnd
     }
 
+    pub fn track_after_menu(&self, track: bool) {
+        // SAFETY: Updates GWLP_USERDATA hover bit and optionally arms TME_LEAVE on our own HWND.
+        unsafe {
+            let slot_bits = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) & !0xff;
+            if track {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: self.hwnd,
+                    dwHoverTime: 0,
+                };
+                if TrackMouseEvent(&mut tme).is_ok() {
+                    SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, slot_bits | 1);
+                } else {
+                    SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, slot_bits);
+                }
+            } else {
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, slot_bits);
+            }
+        }
+    }
+
     pub fn item_at(&self, local_pt: POINT) -> Option<(usize, StatusItemKind)> {
         self.item_rects.iter().enumerate().find_map(|(idx, r)| {
             (local_pt.x >= r.left

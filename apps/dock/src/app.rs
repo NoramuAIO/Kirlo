@@ -20,7 +20,7 @@ mod assets;
 mod clock_widget;
 pub(crate) use clock_widget::signal as dock_clock_signal;
 mod companion;
-pub(crate) use companion::companion_poke;
+pub(crate) use companion::{companion_left, companion_poke};
 mod control_center;
 mod dock_status;
 pub(crate) use dock_status::signal as dock_status_signal;
@@ -175,9 +175,13 @@ const CONFIGS_CHANGED: u32 = WM_APP + 17;
 /// Low-level keyboard hook event driving custom Alt+Tab switcher.
 const ALT_TAB_KEY: u32 = WM_APP + 18;
 const WIN_TAB_KEY: u32 = WM_APP + 19;
+/// Posted when Start Menu Programs folders change (install/update/uninstall).
+const START_APPS_CHANGED: u32 = WM_APP + 20;
 const WIN_SHORTCUT_KEY: u32 = WM_APP + 149;
 const CONFIGS_TIMER: usize = 25;
 const CONFIGS_DELAY_MS: u32 = 80;
+const START_APPS_TIMER: usize = 26;
+const START_APPS_DELAY_MS: u32 = 800;
 /// Shows the dock's window anyway if that word never comes.
 const DOCK_MOVED_LIMIT: std::time::Duration = std::time::Duration::from_millis(400);
 const TASKBAR_PREFS_CHANGED: u32 = WM_APP + 10;
@@ -637,6 +641,9 @@ struct Bounce {
     start: Instant,
     /// Seconds after `start` when bouncing ends. `None` means until the app opens a window.
     until: Option<f32>,
+    /// True for a bounce started by clicking to open an app. Even with a pre-set
+    /// cap (e.g. `explorer.exe`), opening a window ends the bounce at the current hop.
+    launching: bool,
 }
 
 /// State that determines the scene; recomposition is unnecessary if it is unchanged.
@@ -657,6 +664,7 @@ struct StageKey {
     bin_full: bool,
     auto_hide: bool,
     smart_hide: bool,
+    reserve_space: bool,
     icon_size: u32,
     density: DockDensity,
     max_scale: f32,
@@ -673,6 +681,10 @@ struct StageKey {
     hiding_opacity: Option<u8>,
     magnification_range_bits: u32,
     icon_gap_mult_bits: u32,
+    show_separators: bool,
+    dock_shimmer: bool,
+    icon_style: muelle_config::IconStyle,
+    explorer_icon: muelle_config::ExplorerIcon,
     entries: Vec<Entry>,
 }
 
@@ -684,6 +696,7 @@ impl StageKey {
             glass_opacity: f32::from_bits(self.glass_opacity_bits),
             hiding_bg: self.hiding_bg,
             hiding_opacity: self.hiding_opacity,
+            shimmer: self.dock_shimmer,
         }
     }
 }
@@ -708,6 +721,8 @@ struct Stage {
     magnifier: Magnifier,
     icon: f32,
     gap: f32,
+    separator_width: f32,
+    separator_margin: f32,
     scale: f32,
     /// The resting dock on the screen: maps dock coordinates (along, across)
     /// to screen pixels and back, whatever edge it is on.
@@ -811,6 +826,7 @@ pub(crate) struct App {
     taskbar_retry: bool,
     taskbar_attempts: u8,
     fullscreen: bool,
+    behind_lock_screen: bool,
     start_hidden: bool,
     smart_hidden: bool,
     /// Until when a hidden dock stays out to show an app asking for
@@ -847,7 +863,14 @@ pub(crate) struct App {
     /// Scale, theme and icon pixel size the cached assets were drawn for.
     /// Scale, theme, icon size and dock edge the assets were drawn for
     /// (labels point at their icon, so they depend on the edge).
-    assets_for: Option<(f32, crate::appearance::Look, u32, DockEdge)>,
+    assets_for: Option<(
+        f32,
+        crate::appearance::Look,
+        u32,
+        DockEdge,
+        muelle_config::IconStyle,
+        muelle_config::ExplorerIcon,
+    )>,
     placeholder: Option<CompositionSurfaceBrush>,
     remove_label: Option<LabelBrush>,
     config: Config,
@@ -902,6 +925,8 @@ pub(crate) struct App {
     focus_timer: FocusTimer,
     start_menu: Option<StartMenu>,
     start_apps: Option<Vec<muelle_shell::apps::AppEntry>>,
+    start_apps_loaded_at: Option<Instant>,
+    _start_menu_watch: Option<muelle_shell::apps::StartMenuWatch>,
     start_icons: HashMap<String, Arc<muelle_shell::icons::IconImage>>,
     start_icons_loading: std::collections::HashSet<String>,
     desktop_pin_aliases: HashMap<String, Option<String>>,

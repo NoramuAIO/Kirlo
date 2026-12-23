@@ -55,6 +55,7 @@ pub struct Theme {
     separator: Color,
     shadow: Color,
     indicator: Color,
+    shimmer: bool,
 }
 
 /// Highlights at opposing edges and a quiet centre approximate curved glass.
@@ -88,6 +89,12 @@ impl Theme {
         if let Some(pct) = opacity_pct {
             self.tint.A = ((f32::from(pct.min(100)) / 100.0) * 255.0).round() as u8;
         }
+        self
+    }
+
+    #[must_use]
+    pub const fn with_shimmer(mut self, shimmer: bool) -> Self {
+        self.shimmer = shimmer;
         self
     }
 
@@ -177,6 +184,7 @@ impl Theme {
             } else {
                 rgba(255, 255, 255, 215)
             },
+            shimmer: false,
         }
     }
 
@@ -262,6 +270,7 @@ impl Theme {
             tint: self.panel_tint,
             // Keep the native blur visible without a second milky coating.
             sheen: if self.lens { self.sheen } else { 0 },
+            shimmer: false,
             ..*self
         };
         let material = GlassSurface::build(gfx, panel, radius, stroke, DockEdge::Bottom)?;
@@ -314,6 +323,7 @@ pub struct DockStyle {
     pub glass_opacity: f32,
     pub hiding_bg: Option<[u8; 3]>,
     pub hiding_opacity: Option<u8>,
+    pub shimmer: bool,
 }
 
 impl Default for DockStyle {
@@ -328,6 +338,7 @@ impl Default for DockStyle {
             glass_opacity: 1.0,
             hiding_bg: None,
             hiding_opacity: None,
+            shimmer: false,
         }
     }
 }
@@ -342,6 +353,7 @@ impl DockStyle {
             glass_opacity: 1.0,
             hiding_bg: None,
             hiding_opacity: None,
+            shimmer: false,
         }
     }
 
@@ -353,6 +365,7 @@ impl DockStyle {
                 self.hiding_bg.map(|[r, g, b]| (r, g, b)),
                 self.hiding_opacity,
             )
+            .with_shimmer(self.shimmer)
     }
 
     #[must_use]
@@ -415,6 +428,46 @@ impl GlassSurface {
             fill.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
             fill.SetBrush(brush)?;
             glass.Children()?.InsertAtTop(&fill)?;
+        }
+
+        // Subtle GPU-driven glass shimmer sweep across the Dock surface (upstream v0.1.43).
+        if theme.shimmer
+            && theme.sheen > 0
+            && muelle_shell::system::animations_enabled()
+            && !muelle_shell::system::energy_saver_on()
+            && let Ok(shimmer_brush) = c.CreateLinearGradientBrush()
+        {
+            let _ = shimmer_brush.SetStartPoint(v2(0.0, 0.0));
+            let _ = shimmer_brush.SetEndPoint(v2(1.0, 0.25));
+            if let Ok(stops) = shimmer_brush.ColorStops() {
+                let peak_a = if theme.light { 26 } else { 20 };
+                let _ = stops.Append(
+                    &c.CreateColorGradientStopWithOffsetAndColor(0.0, rgba(255, 255, 255, 0))?,
+                );
+                let _ = stops.Append(
+                    &c.CreateColorGradientStopWithOffsetAndColor(0.5, rgba(255, 255, 255, peak_a))?,
+                );
+                let _ = stops.Append(
+                    &c.CreateColorGradientStopWithOffsetAndColor(1.0, rgba(255, 255, 255, 0))?,
+                );
+            }
+            let shimmer_vis = c.CreateSpriteVisual()?;
+            shimmer_vis.SetRelativeSizeAdjustment(v2(0.45, 1.0))?;
+            shimmer_vis.SetBrush(&shimmer_brush)?;
+            if let Ok(anim) = c.CreateScalarKeyFrameAnimation() {
+                let _ = anim.SetDuration(windows::Foundation::TimeSpan {
+                    Duration: 7_200 * 10_000,
+                });
+                let _ = anim.SetIterationBehavior(
+                    windows::UI::Composition::AnimationIterationBehavior::Forever,
+                );
+                let _ = anim.InsertKeyFrame(0.0, -0.6);
+                let _ = anim.InsertKeyFrame(0.32, 1.6);
+                let _ = anim.InsertKeyFrame(1.0, 1.6);
+                let _ = shimmer_vis
+                    .StartAnimation(windows::core::h!("RelativeOffsetAdjustment.X"), &anim);
+            }
+            glass.Children()?.InsertAtTop(&shimmer_vis)?;
         }
 
         let rim_brush = c.CreateLinearGradientBrush()?;
@@ -801,6 +854,7 @@ mod attention_tests {
             target: None,
             slide: 0.0,
             snap: true,
+            widget_dividers: &[],
         })?;
         // At the icon's top right, ending where an overlay would.
         let icon = state.rects[0];
@@ -887,6 +941,7 @@ mod attention_tests {
             target: None,
             slide: 0.0,
             snap: true,
+            widget_dividers: &[],
         })?;
         let icon = state.rects[0];
         assert!(visual.Size()?.X > 0.0);
@@ -1013,6 +1068,7 @@ mod attention_tests {
             target: None,
             slide: 0.0,
             snap: true,
+            widget_dividers: &[],
         })?;
         let icon = state.rects[0];
         assert!(visual.Size()?.X > 0.0 && visual.Size()?.X < icon.width);
@@ -1100,6 +1156,7 @@ mod attention_tests {
                     target: None,
                     slide: 0.0,
                     snap: false,
+                    widget_dividers: &[],
                 })?;
                 assert!(visual.IsVisible()?);
                 assert!(visual.Scale()?.X > 0.0);
@@ -1139,6 +1196,8 @@ pub struct Frame<'a> {
     pub slide: f32,
     /// Align to whole pixels; only at rest, where sharpness matters.
     pub snap: bool,
+    /// Optional dock-local divider rects placed between adjacent in-dock widgets.
+    pub widget_dividers: &'a [Option<Rect>],
 }
 
 struct Label {
@@ -1196,6 +1255,7 @@ pub struct Scene {
     indicators: Vec<Option<ShapeVisual>>,
     labels: Vec<Option<Label>>,
     remove_label: Option<Label>,
+    widget_dividers: Vec<SpriteVisual>,
 }
 
 impl Scene {
@@ -1334,6 +1394,15 @@ impl Scene {
             labels.push(item.label.map(|label| Label::new(c, label)).transpose()?);
         }
 
+        let mut widget_dividers = Vec::with_capacity(4);
+        let sep_brush = c.CreateColorBrushWithColor(theme.separator)?;
+        for _ in 0..4 {
+            let div = c.CreateSpriteVisual()?;
+            div.SetBrush(&sep_brush)?;
+            div.SetIsVisible(false)?;
+            children.InsertAtTop(&div)?;
+            widget_dividers.push(div);
+        }
         let remove_label = input
             .remove_label
             .map(|label| Label::new(c, label))
@@ -1370,6 +1439,7 @@ impl Scene {
             indicators,
             labels,
             remove_label,
+            widget_dividers,
         })
     }
 
@@ -1487,6 +1557,7 @@ impl Scene {
             target,
             slide,
             snap,
+            widget_dividers: _,
         } = *frame;
         let fit = |value: f32| if snap { value.round() } else { value };
         let place = |rect: Rect| self.frame.rect(rect);
@@ -1515,6 +1586,17 @@ impl Scene {
         self.outline.SetSize(size)?;
         self.rim_geometry
             .SetSize(v2(size.X - self.stroke, size.Y - self.stroke))?;
+
+        for (index, div) in self.widget_dividers.iter().enumerate() {
+            if let Some(Some(rect)) = frame.widget_dividers.get(index) {
+                let r = place(*rect);
+                div.SetIsVisible(true)?;
+                div.SetOffset(v3(fit(r.x), fit(r.y)))?;
+                div.SetSize(v2(fit(r.width), fit(r.height)))?;
+            } else {
+                div.SetIsVisible(false)?;
+            }
+        }
 
         for (index, rect) in state.rects.iter().enumerate() {
             let Rect {

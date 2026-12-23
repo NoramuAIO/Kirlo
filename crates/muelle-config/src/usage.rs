@@ -32,11 +32,11 @@ pub fn normalize_usage_key(id: &str) -> String {
     id.trim().to_ascii_lowercase()
 }
 
-/// Default location `%APPDATA%\Muelle\app-usage.json`.
+/// Default location `%APPDATA%\Kirlo\app-usage.json`.
 #[must_use]
 pub fn default_usage_path() -> PathBuf {
     PathBuf::from(env::var_os("APPDATA").unwrap_or_default())
-        .join("Muelle")
+        .join("Kirlo")
         .join("app-usage.json")
 }
 

@@ -175,6 +175,10 @@ impl App {
             self.amount.target = 1.0;
             self.slide.target = 0.0;
             self.last_frame = Instant::now();
+            // SAFETY: Timer on our own window.
+            unsafe {
+                let _ = KillTimer(Some(self.input), HIDE_TIMER);
+            }
             self.place_windows()?;
         }
         self.render()
@@ -470,17 +474,15 @@ impl App {
 
     pub(super) fn on_release(&mut self) -> Result<Option<Outside>> {
         let press = self.press.take();
-        // Sample the release position too: the final WM_MOUSEMOVE can be
-        // coalesced or delivered to another window outside this dock.
-        let positioned = if self.drag.is_some() {
-            self.on_mouse_move()
-        } else {
-            Ok(())
-        };
+        let had_drag = self.drag.is_some();
         let drag = self.drag.take();
         self.ghost = None;
         self.stop_drag_input();
-        positioned?;
+        // Sample the release position AFTER releasing capture so `track_leave()`
+        // is cleanly armed and not immediately cancelled by `ReleaseCapture()`.
+        if had_drag {
+            self.on_mouse_move()?;
+        }
         let Some(drag) = drag else {
             // A late button-up after polling/cancellation must never launch
             // an app, nor should releasing over a different icon.
@@ -508,6 +510,7 @@ impl App {
     /// reached so far.
     pub(super) fn cancel_drag(&mut self) -> Result<()> {
         self.press = None;
+        self.drag_over = false;
         self.group_was_open = None;
         self.ghost = None;
         self.stop_drag_input();

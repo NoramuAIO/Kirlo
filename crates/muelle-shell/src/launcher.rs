@@ -27,17 +27,20 @@ use windows::{
                 VK_PRIOR, VK_RIGHT, VK_RWIN, VK_S, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_V, VK_W,
             },
             Shell::{
-                Common::ITEMIDLIST, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
-                SHOpenFolderAndSelectItems, SHParseDisplayName, ShellExecuteExW,
+                AO_NONE, ApplicationActivationManager, Common::ITEMIDLIST,
+                IApplicationActivationManager, SEE_MASK_DOENVSUBST, SEE_MASK_FLAG_NO_UI,
+                SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHOpenFolderAndSelectItems,
+                SHParseDisplayName, ShellExecuteExW,
             },
             WindowsAndMessaging::{
                 ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, FindWindowW, GWL_EXSTYLE,
-                GetForegroundWindow, GetShellWindow, GetWindowLongW, GetWindowRect,
-                GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
-                SMTO_ABORTIFHUNG, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS,
-                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-                SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
-                SwitchToThisWindow, WM_CLOSE, WM_NULL, WS_EX_TOPMOST,
+                GetForegroundWindow, GetShellWindow, GetWindowLongW, GetWindowPlacement,
+                GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+                PostMessageW, SHOW_WINDOW_CMD, SMTO_ABORTIFHUNG, SW_MINIMIZE, SW_RESTORE,
+                SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW,
+                SetForegroundWindow, SetWindowPos, ShowWindowAsync, SwitchToThisWindow,
+                WINDOWPLACEMENT, WM_CLOSE, WM_NULL, WPF_RESTORETOMAXIMIZED, WS_EX_TOPMOST,
             },
         },
     },
@@ -109,24 +112,40 @@ fn shell_execute(verb: PCWSTR, id: &str, arguments: Option<&str>) -> Result<(), 
     unsafe {
         let _ = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
     }
-    let file = HSTRING::from(
-        profile
-            .as_ref()
-            .map_or(id, |profile| profile.executable.as_str()),
-    );
+    let raw_target = profile
+        .as_ref()
+        .map_or(id, |profile| profile.executable.as_str());
+    // For `shell:AppsFolder\<AUMID>` on plain `"open"` without explicit args, prefer
+    // `IApplicationActivationManager::ActivateApplication` so Windows natively honors
+    // UWP/MSIX manifests AND Win32 Start Menu `.lnk` WorkingDirectory + Arguments.
+    if verb == w!("open")
+        && profile.is_none()
+        && arguments.is_none()
+        && let Some(aumid) = crate::pins::strip_apps_folder(raw_target)
+        && activate_app_aumid(aumid)
+    {
+        return Ok(());
+    }
+    let target = canonical_program_path(raw_target);
+    let file = HSTRING::from(target.as_ref());
     let arguments = profile_arguments
         .as_deref()
         .or(arguments)
         .map(HSTRING::from);
+    let directory = start_folder(target.as_ref()).map(HSTRING::from);
     let mut request = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         // A disposable caller must finish activation (including DDE) before
         // its thread exits. This does not wait for the launched app to close.
         // SEE_MASK_FLAG_NO_UI suppresses shell error dialogs without hiding UAC prompts.
-        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        // SEE_MASK_DOENVSUBST expands `%VAR%` tokens in target paths and directories.
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | SEE_MASK_DOENVSUBST,
         lpVerb: verb,
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: arguments
+            .as_ref()
+            .map_or(PCWSTR::null(), |value| PCWSTR(value.as_ptr())),
+        lpDirectory: directory
             .as_ref()
             .map_or(PCWSTR::null(), |value| PCWSTR(value.as_ptr())),
         nShow: SW_SHOWNORMAL.0,
@@ -149,6 +168,126 @@ fn shell_execute(verb: PCWSTR, id: &str, arguments: Option<&str>) -> Result<(), 
             })
         }
     }
+}
+
+/// Activates an AppsFolder AUMID natively via `IApplicationActivationManager`.
+fn activate_app_aumid(aumid: &str) -> bool {
+    use windows::Win32::System::Com::{
+        CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoUninitialize,
+    };
+    // SAFETY: Standard COM activation on an AUMID; cleans up COM if we initialized it.
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let ok = CoCreateInstance::<_, IApplicationActivationManager>(
+            &ApplicationActivationManager,
+            None,
+            CLSCTX_LOCAL_SERVER,
+        )
+        .and_then(|mgr| mgr.ActivateApplication(&HSTRING::from(aumid), PCWSTR::null(), AO_NONE))
+        .is_ok();
+        if init.is_ok() {
+            CoUninitialize();
+        }
+        ok
+    }
+}
+
+/// Restores the on-disk casing of an absolute executable path without
+/// following symlinks, junctions, or execution aliases (upstream v0.1.48 PR #302).
+///
+/// Dock IDs are lowercased for deduplication (`tracker::normalize_id`).
+/// Windows passes `lpFile`'s casing through to `GetModuleFileNameW`, so apps
+/// that hash or check their own executable path case-sensitively treat a
+/// lowercased launch as a separate instance or misread relative paths.
+#[must_use]
+pub(crate) fn canonical_program_path(program: &str) -> std::borrow::Cow<'_, str> {
+    if !crate::tracker::is_program(program) {
+        return std::borrow::Cow::Borrowed(program);
+    }
+    resolve_disk_casing(program)
+        .map_or(std::borrow::Cow::Borrowed(program), std::borrow::Cow::Owned)
+}
+
+fn resolve_disk_casing(path: &str) -> Option<String> {
+    use std::path::{Component, Path, Prefix};
+    use windows::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+
+    let mut resolved = String::with_capacity(path.len());
+    let mut components = Path::new(path).components();
+    match components.next()? {
+        Component::Prefix(prefix) => match prefix.kind() {
+            Prefix::Disk(drive) => {
+                resolved.push((drive as char).to_ascii_uppercase());
+                resolved.push(':');
+            }
+            _ => return None,
+        },
+        _ => return None,
+    }
+    match components.next()? {
+        Component::RootDir => resolved.push('\\'),
+        _ => return None,
+    }
+    for component in components {
+        let Component::Normal(segment) = component else {
+            return None;
+        };
+        if !resolved.ends_with('\\') {
+            resolved.push('\\');
+        }
+        let segment = segment.to_str()?;
+        let keep = resolved.len();
+        resolved.push_str(segment);
+        let query = HSTRING::from(&resolved);
+        let mut data = WIN32_FIND_DATAW::default();
+        // SAFETY: `query` lives for the call and `handle` is closed below.
+        let handle = unsafe { FindFirstFileW(PCWSTR(query.as_ptr()), &mut data) }.ok()?;
+        // SAFETY: `handle` was just returned by `FindFirstFileW`.
+        let _ = unsafe { FindClose(handle) };
+        let len = data
+            .cFileName
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(data.cFileName.len());
+        let name = String::from_utf16(&data.cFileName[..len]).ok()?;
+        resolved.truncate(keep);
+        resolved.push_str(&name);
+    }
+    Some(resolved)
+}
+
+/// The working folder ("Start in") a program or shortcut starts in when Kirlo
+/// opens it: honors `.lnk` `WorkingDirectory` (e.g. OBS Studio, Epic Games),
+/// falling back to the target `.exe`'s parent folder so relative data/DLL
+/// lookups never fail by inheriting Kirlo's own working directory.
+#[must_use]
+fn start_folder(target: &str) -> Option<String> {
+    use std::path::Path;
+    if target.starts_with("shell:")
+        || target.starts_with("ms-settings:")
+        || target.starts_with("::")
+        || target.contains("://")
+    {
+        return None;
+    }
+    let path = Path::new(target);
+    if crate::tracker::is_shortcut(target) {
+        if let Some(dir) = crate::pins::link_working_dir(path) {
+            return Some(dir);
+        }
+        if let Some(exe) = crate::pins::link_target(path) {
+            let parent = Path::new(&exe).parent()?;
+            if parent.is_dir() {
+                return Some(parent.to_string_lossy().into_owned());
+            }
+        }
+        return None;
+    }
+    let parent = path.parent()?;
+    parent
+        .is_dir()
+        .then(|| parent.to_string_lossy().into_owned())
 }
 
 /// Opens `files` with the executable `app`.
@@ -244,7 +383,7 @@ fn tap(keys: &[VIRTUAL_KEY]) {
         // SAFETY: Looks up the dock's own window and focuses it.
         unsafe {
             if let Ok(dock) = FindWindowW(crate::dock_link::DOCK_WINDOW_CLASS, None) {
-                bring_to_front(dock);
+                bring_to_front(dock, false);
             }
         }
     }
@@ -399,7 +538,7 @@ pub fn toggle_hidden_icons(anchor: (i32, i32)) {
         // app the user was working in.
         unsafe {
             if GetForegroundWindow() != flyout {
-                bring_to_front(flyout);
+                bring_to_front(flyout, false);
             }
             if GetForegroundWindow() == flyout {
                 tap(&[VK_ESCAPE]);
@@ -467,7 +606,7 @@ pub fn focus_front_or_desktop(windows: &[isize]) {
             })
             .unwrap_or_else(|| GetShellWindow());
         if !front.is_invalid() {
-            bring_to_front(front);
+            bring_to_front(front, true);
         }
     }
 }
@@ -582,6 +721,25 @@ pub fn close(windows: &[isize]) {
 /// to back; the first window receives focus.
 ///
 /// If all windows are minimized, restores only the first one, as macOS does.
+/// Chooses the idempotent restore command for an iconic window so a window
+/// minimized from maximized state never toggles back to normal size even if a
+/// second restore message arrives.
+#[must_use]
+const fn restore_cmd_for_placement_flags(flags: u32) -> SHOW_WINDOW_CMD {
+    if flags & WPF_RESTORETOMAXIMIZED.0 != 0 {
+        SW_SHOWMAXIMIZED
+    } else {
+        SW_RESTORE
+    }
+}
+
+/// Brings one of Kirlo's own windows (e.g. Start Menu over a fullscreen app)
+/// into the foreground reliably via temporary thread-input attachment.
+pub fn focus_own_window(hwnd: HWND) -> bool {
+    // SAFETY: Caller passes a live top-level Kirlo window; never calls restore.
+    unsafe { force_bring_to_front(hwnd, false) }
+}
+
 pub fn activate(windows: &[isize]) {
     if let Some(panel) = flyouts::foreground() {
         let panel = panel.0 as isize;
@@ -594,16 +752,18 @@ pub fn activate(windows: &[isize]) {
                 let _ = flyouts::dismiss(HWND(panel as *mut _));
                 // Restoration still works if Windows refuses dismissal/focus.
                 // Request activation once, respecting its normal foreground lock.
-                activate_with(&windows, |front| unsafe { bring_to_front(front) });
+                activate_with(&windows, |front, allow_switch| unsafe {
+                    bring_to_front(front, allow_switch)
+                });
             })
         {
             crate::log::line(&format!("cerrar panel de Windows: {error}"));
         }
         return;
     }
-    activate_with(windows, |front| {
+    activate_with(windows, |front, allow_switch| {
         // SAFETY: The activation helper validates the handle before calling us.
-        unsafe { bring_to_front(front) }
+        unsafe { bring_to_front(front, allow_switch) }
     });
 }
 
@@ -615,20 +775,21 @@ pub fn activate_switched(windows: &[isize]) {
         let _ = flyouts::dismiss(panel);
     }
     allow_foreground();
-    activate_with(windows, |front| {
+    activate_with(windows, |front, allow_switch| {
         // SAFETY: `activate_with` verifies `front` is a live visible HWND.
-        unsafe { force_bring_to_front(front) }
+        unsafe { force_bring_to_front(front, allow_switch) }
     });
 }
 
 /// Attaches foreground input queue briefly so `Alt+Tab` / `Win+Tab` commits
 /// activate background, Electron, UWP, or cross-desktop windows as reliably as a mouse click.
-unsafe fn force_bring_to_front(hwnd: HWND) -> bool {
+///
+/// Never calls `ShowWindowAsync(SW_RESTORE)` here — restoration happens once in
+/// `activate_with` using `SW_SHOWMAXIMIZED` when `WPF_RESTORETOMAXIMIZED` is set,
+/// preventing double-restore from shrinking maximized windows back to normal size.
+unsafe fn force_bring_to_front(hwnd: HWND, allow_switch_fallback: bool) -> bool {
     // SAFETY: Validated HWND; thread attachments are always paired and detached.
     unsafe {
-        if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
-        }
         let fg = GetForegroundWindow();
         let our_tid = GetCurrentThreadId();
         let fg_tid = if !fg.is_invalid() {
@@ -647,7 +808,7 @@ unsafe fn force_bring_to_front(hwnd: HWND) -> bool {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
         let _ = BringWindowToTop(hwnd);
         let mut ok = SetForegroundWindow(hwnd).as_bool();
-        if !ok || GetForegroundWindow() != hwnd {
+        if (!ok || GetForegroundWindow() != hwnd) && allow_switch_fallback {
             SwitchToThisWindow(hwnd, true);
             ok = SetForegroundWindow(hwnd).as_bool() || GetForegroundWindow() == hwnd;
         }
@@ -662,7 +823,7 @@ unsafe fn force_bring_to_front(hwnd: HWND) -> bool {
     }
 }
 
-fn activate_with(windows: &[isize], request_focus: impl FnOnce(HWND) -> bool) {
+fn activate_with(windows: &[isize], request_focus: impl FnOnce(HWND, bool) -> bool) {
     let handles = || windows.iter().map(|&raw| HWND(raw as *mut _));
     // SAFETY: Requests targeting another process are queued, so its hung UI
     // cannot block the dock. Calls on a closed window fail without effect.
@@ -677,15 +838,32 @@ fn activate_with(windows: &[isize], request_focus: impl FnOnce(HWND) -> bool) {
         else {
             return;
         };
-        if (IsIconic(front).as_bool() || crate::tracker::is_cloaked(front))
-            && !ShowWindowAsync(front, SW_RESTORE).as_bool()
-        {
-            // As in native Alt+Tab, this also restores elevated and cross-desktop applications.
+        let iconic = IsIconic(front).as_bool();
+        let cloaked = crate::tracker::is_cloaked(front);
+        if iconic {
+            let mut wp = WINDOWPLACEMENT {
+                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            let cmd = if GetWindowPlacement(front, &mut wp).is_ok() {
+                restore_cmd_for_placement_flags(wp.flags.0)
+            } else {
+                SW_RESTORE
+            };
+            if !ShowWindowAsync(front, cmd).as_bool() {
+                // As in native Alt+Tab, this also restores elevated applications.
+                SwitchToThisWindow(front, true);
+            }
+        } else if cloaked {
+            // Never send SW_RESTORE to a non-iconic cloaked window (e.g. a maximized
+            // window on another virtual desktop): SW_RESTORE would un-maximize/shrink it.
             SwitchToThisWindow(front, true);
         }
-        // Restoration and focus are separate requests. A transient shell
-        // flyout can reject activation, but must not leave the app minimized.
-        if !request_focus(front) {
+        // Restoration and focus are separate requests. Avoid SwitchToThisWindow
+        // fallback right after queuing SW_RESTORE on an iconic window so we never
+        // deliver a second SC_RESTORE that un-maximizes the window.
+        let allow_switch_fallback = !iconic && !cloaked;
+        if !request_focus(front, allow_switch_fallback) {
             return;
         }
         // Foreground activation is asynchronous across input queues. Wait
@@ -707,11 +885,18 @@ fn activate_with(windows: &[isize], request_focus: impl FnOnce(HWND) -> bool) {
     }
 }
 
-/// Requests focus once. A later user action, such as Alt+Tab, must win over
-/// this request; synthetic mouse input must not force it back.
-unsafe fn bring_to_front(hwnd: HWND) -> bool {
-    // SAFETY: Calls on another window; they fail without effect if it is gone.
-    unsafe { SetForegroundWindow(hwnd).as_bool() }
+/// Requests focus cleanly; if Windows' foreground lock rejects plain
+/// `SetForegroundWindow` (e.g. clicking a `WS_EX_NOACTIVATE` dock icon while
+/// a browser/YouTube window holds focus), falls back to thread-input attach.
+unsafe fn bring_to_front(hwnd: HWND, allow_switch_fallback: bool) -> bool {
+    // SAFETY: Validated live HWND; `force_bring_to_front` pairs every attach/detach.
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        if SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd {
+            return true;
+        }
+        force_bring_to_front(hwnd, allow_switch_fallback)
+    }
 }
 
 /// Stack peers beneath the confirmed foreground window, never above it.
@@ -913,12 +1098,12 @@ mod tests {
         assert!(crate::tracker::is_cloaked(cloaked));
         let group = [cloaked.0 as isize, visible.0 as isize];
         let selected = Cell::new(HWND::default());
-        activate_with(&group, |target| {
+        activate_with(&group, |target, _| {
             selected.set(target);
             false // Record the request without changing the user's foreground.
         });
         assert_eq!(selected.get(), visible);
-        activate_with(&group[..1], |target| {
+        activate_with(&group[..1], |target, _| {
             selected.set(target);
             false
         });
@@ -950,7 +1135,7 @@ mod tests {
             let _ = ShowWindow(target, SW_SHOWMINNOACTIVE);
         }
         assert!(unsafe { IsIconic(target) }.as_bool());
-        activate_with(&[target.0 as isize], |_| false);
+        activate_with(&[target.0 as isize], |_, _| false);
         let deadline = Instant::now() + Duration::from_millis(300);
         let mut message = MSG::default();
         // SAFETY: Drain this test thread's queue so asynchronous restoration
@@ -1028,5 +1213,30 @@ mod tests {
             0
         );
         Ok(())
+    }
+
+    #[test]
+    fn restore_cmd_preserves_maximized_flag_idempotently() {
+        assert_eq!(
+            restore_cmd_for_placement_flags(WPF_RESTORETOMAXIMIZED.0),
+            SW_SHOWMAXIMIZED
+        );
+        assert_eq!(restore_cmd_for_placement_flags(0), SW_RESTORE);
+    }
+
+    #[test]
+    fn canonical_program_path_restores_on_disk_casing() {
+        let dir = std::env::temp_dir().join(format!("KirloCaseTest_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("MixedCaseApp.exe");
+        let _ = std::fs::write(&file, b"");
+        let lowered = file.to_string_lossy().to_ascii_lowercase();
+        let restored = canonical_program_path(&lowered);
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
+        assert!(
+            restored.ends_with("MixedCaseApp.exe"),
+            "expected on-disk casing, got {restored}"
+        );
     }
 }

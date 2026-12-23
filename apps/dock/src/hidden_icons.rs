@@ -17,8 +17,9 @@ use windows::{
                 IDC_ARROW, LoadCursorW, MA_NOACTIVATE, RegisterClassW, SW_SHOWNOACTIVATE,
                 SetForegroundWindow, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE,
                 WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE,
-                WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_SETCURSOR, WNDCLASSW, WS_EX_NOACTIVATE,
-                WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSW,
+                WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                WS_POPUP,
             },
         },
     },
@@ -91,7 +92,7 @@ impl HiddenIconsLayout {
         let rows = if count == 0 {
             1
         } else {
-            count.div_ceil(cols).min(4)
+            count.div_ceil(cols).min(6)
         };
         let body_h = if count == 0 {
             px(52.0)
@@ -125,7 +126,7 @@ impl HiddenIconsLayout {
 
         let mut tiles = Vec::new();
         let grid_top = pad + header_h + px(6.0);
-        for index in 0..count.min(cols * 4) {
+        for index in 0..count.min(cols * 6) {
             let col = index % cols;
             let row = index / cols;
             let tr = rect_f(
@@ -273,6 +274,21 @@ impl HiddenIconsWidget {
                 let _ = root.StartAnimation(h!("Opacity"), &anim_o);
             }
         }
+    }
+
+    pub fn icon_index_at(&self, point: POINT) -> Option<usize> {
+        self.layout
+            .tiles
+            .iter()
+            .find_map(|&(idx, r)| contains(r, point).then_some(idx))
+    }
+
+    pub fn client_to_screen(&self, mut point: POINT) -> POINT {
+        // SAFETY: Translates owned popup client coordinates to screen coordinates.
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut point);
+        }
+        point
     }
 
     pub fn rebuild(&mut self, gfx: &Gfx) -> Result<()> {
@@ -544,6 +560,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 }
                 post_window_event(POPUP_EVENT, hwnd, ACTION_PRESS_FLAG - (l.0 as u32 as isize));
             }
+            return LRESULT(0);
+        }
+        WM_RBUTTONUP => {
+            post_window_event(
+                POPUP_EVENT,
+                hwnd,
+                0x4_0000_0000_isize + (l.0 as u32 as isize),
+            );
             return LRESULT(0);
         }
         WM_LBUTTONUP => {

@@ -34,6 +34,64 @@ fn dock_exe() -> io::Result<PathBuf> {
 }
 
 #[tauri::command]
+fn export_settings_json() -> Result<String, String> {
+    let config = get_config();
+    serde_json::to_string_pretty(&config).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn import_settings_json(raw: String) -> Result<Config, String> {
+    let trimmed = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let parsed = serde_json::from_str::<Config>(trimmed)
+        .map_err(|error| format!("Invalid JSON: {error}"))?
+        .sanitized();
+    let path = muelle_config::default_path();
+    if path.is_file() {
+        let backup = path.with_file_name("config.json.before-import");
+        let _ = std::fs::copy(&path, backup);
+    }
+    muelle_config::save(&path, &parsed).map_err(|error| error.to_string())?;
+    dock_link::notify_config_changed_with_preview(false);
+    Ok(parsed)
+}
+
+#[tauri::command]
+fn build_diagnostics() -> String {
+    let cfg = get_config();
+    let displays = muelle_shell::system::displays::connected();
+    let display_summary: Vec<serde_json::Value> = displays
+        .iter()
+        .map(|d| {
+            serde_json::json!({
+                "primary": d.primary,
+                "width": d.monitor.screen.right - d.monitor.screen.left,
+                "height": d.monitor.screen.bottom - d.monitor.screen.top,
+                "scale": d.monitor.scale,
+            })
+        })
+        .collect();
+    let report = serde_json::json!({
+        "app": "Kirlo",
+        "version": env!("CARGO_PKG_VERSION"),
+        "displays": display_summary,
+        "dockPosition": cfg.dock_position,
+        "autoHide": cfg.auto_hide,
+        "smartHide": cfg.smart_hide,
+        "menuBar": cfg.menu_bar,
+        "aiUsageMenuBar": cfg.ai_usage,
+        "aiUsageDock": cfg.ai_usage_dock,
+        "weather": cfg.weather,
+        "weatherStyle": cfg.weather_style,
+        "iconStyle": cfg.icon_style,
+        "dockShimmer": cfg.dock_shimmer,
+        "runAsAdmin": cfg.run_as_admin,
+        "language": cfg.language,
+        "appearance": cfg.appearance,
+    });
+    serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_owned())
+}
+
+#[tauri::command]
 fn get_config() -> Config {
     muelle_config::load(&muelle_config::default_path())
         .ok()
@@ -567,6 +625,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_config,
+            export_settings_json,
+            import_settings_json,
+            build_diagnostics,
             log_frontend_error,
             navigation::settings_target,
             default_config,

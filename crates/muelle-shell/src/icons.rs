@@ -88,7 +88,79 @@ pub fn load_file_image(path: &Path, side: u32) -> Option<IconImage> {
     crate::imagery::decode(&bytes, side, 4096 * 4096)
 }
 
+fn load_icon_from_path(raw_path: &str, size: u32) -> Option<IconImage> {
+    let trimmed = raw_path.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = Path::new(trimmed);
+    if !path.is_file() {
+        return None;
+    }
+    if crate::tracker::is_program(trimmed)
+        && let Some(icon) = program_icon(trimmed, size)
+    {
+        return Some(icon);
+    }
+    if let Some(icon) = load_file_image(path, size) {
+        return Some(icon);
+    }
+    let side = size as i32;
+    // SAFETY: Valid path string for shell item image factory lookup.
+    unsafe {
+        let factory: IShellItemImageFactory =
+            SHCreateItemFromParsingName(&HSTRING::from(trimmed), None).ok()?;
+        let bitmap = OwnedBitmap(
+            factory
+                .GetImage(SIZE { cx: side, cy: side }, SIIGBF_ICONONLY)
+                .ok()?,
+        );
+        read_pixels(&bitmap)
+    }
+}
+
 pub fn load_icon(parsing_name: &str, size: u32) -> Result<IconImage, IconError> {
+    // Internet shortcuts (`.url`) and protocol URIs (`steam://rungameid/...`)
+    // carry an explicit `IconFile=` pointing at the real game/app icon. Reading
+    // that first avoids Windows returning a blank protocol glyph via
+    // `SHCreateItemFromParsingName("steam://...")`.
+    if parsing_name.to_ascii_lowercase().ends_with(".url")
+        && let Some((_, Some(icon_file))) =
+            crate::apps::parse_url_shortcut_file(std::path::Path::new(parsing_name))
+        && let Some(icon) = load_icon_from_path(&icon_file, size)
+    {
+        return Ok(icon);
+    }
+    if parsing_name.contains("://")
+        && !parsing_name.to_ascii_lowercase().starts_with("shell:")
+        && !parsing_name
+            .to_ascii_lowercase()
+            .starts_with("ms-settings:")
+    {
+        if let Some((_, Some(icon_file))) = crate::apps::resolve_url_shortcut_info(parsing_name)
+            && let Some(icon) = load_icon_from_path(&icon_file, size)
+        {
+            return Ok(icon);
+        }
+        // Try AppsFolder lookup before bare protocol parsing so Windows resolves
+        // registered Steam/protocol Start Menu shortcuts with their real icons.
+        let apps_folder_name = format!("shell:AppsFolder\\{parsing_name}");
+        let side = size as i32;
+        // SAFETY: Valid HSTRING & COM shell item lookup.
+        if let Ok(bitmap) = unsafe {
+            SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(
+                &HSTRING::from(&apps_folder_name),
+                None,
+            )
+            .and_then(|factory| factory.GetImage(SIZE { cx: side, cy: side }, SIIGBF_ICONONLY))
+        } {
+            let owned = OwnedBitmap(bitmap);
+            if let Some(icon) = read_pixels(&owned) {
+                return Ok(icon);
+            }
+        }
+    }
+
     // A program's icon comes from its own resources, as on the taskbar. The
     // shell's image factory gives a blank page instead for some valid icons:
     // one whose small sizes are PNG images, as some Electron tools write.
