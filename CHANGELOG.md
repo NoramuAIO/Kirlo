@@ -8,7 +8,13 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 ## [Unreleased]
 
+## [1.0.0]
+
 ### English
+
+- **First independent Kirlo release (`v1.0.0`)** forked from `crafter-station/Muelle`,
+  pointing GitHub links, auto-updater (`latest.json`), wallpaper catalog, privacy
+  links, and WinGet package manifests (`NoramuAIO.Kirlo`) directly to `NoramuAIO/Kirlo`.
 
 - Rebranded the fork to **Kirlo** (`NoramuAIO/Kirlo`, forked from `crafter-station/Muelle`)
   with a custom logo/icon set, categorized & searchable Settings UI, and an

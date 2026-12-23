@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: winget-CrafterStation.Muelle
+  group: winget-NoramuAIO.Kirlo
   cancel-in-progress: false
 
 jobs:
@@ -56,7 +56,7 @@ jobs:
           $manifest = ./scripts/New-WingetManifest.ps1 -Tag $env:RELEASE_TAG -OutputRoot out/winget
           "directory=$($manifest.Directory)" >> $env:GITHUB_OUTPUT
           "version=$($manifest.Version)" >> $env:GITHUB_OUTPUT
-          "## WinGet: CrafterStation.Muelle $($manifest.Version)" >> $env:GITHUB_STEP_SUMMARY
+          "## WinGet: NoramuAIO.Kirlo $($manifest.Version)" >> $env:GITHUB_STEP_SUMMARY
           "Validated SHA-256: ``$($manifest.Sha256)``" >> $env:GITHUB_STEP_SUMMARY
           "Installer: $($manifest.InstallerUrl)" >> $env:GITHUB_STEP_SUMMARY
 

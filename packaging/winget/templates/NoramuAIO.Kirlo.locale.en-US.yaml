@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+PackageIdentifier: NoramuAIO.Kirlo
+PackageVersion: '{{VERSION}}'
+PackageLocale: en-US
+Publisher: NoramuAIO
+PublisherUrl: https://github.com/NoramuAIO
+PublisherSupportUrl: https://github.com/NoramuAIO/Kirlo/issues
+PrivacyUrl: https://github.com/NoramuAIO/Kirlo#-privacy
+PackageName: Kirlo
+PackageUrl: https://github.com/NoramuAIO/Kirlo
+License: MIT
+LicenseUrl: https://github.com/NoramuAIO/Kirlo/blob/main/LICENSE
+ShortDescription: A modern macOS-inspired desktop shell, dock, and menu bar for Windows 10 and 11.
+Description: Kirlo (an independent fork of Muelle) replaces the Windows taskbar with a GPU-composited dock, top menu bar, custom Start menu, Control Center with per-app volume mixer, Notification and Calendar Center, custom Alt+Tab and Win+Tab switchers, and AI usage dashboard. Quitting or uninstalling restores the Windows taskbar.
+Moniker: kirlo
+Tags:
+  - dock
+  - taskbar
+  - macos
+  - launcher
+  - shell
+  - menubar
+ReleaseNotesUrl: https://github.com/NoramuAIO/Kirlo/releases/tag/v{{VERSION}}
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

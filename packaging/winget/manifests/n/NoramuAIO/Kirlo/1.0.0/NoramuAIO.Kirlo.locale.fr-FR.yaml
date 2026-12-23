@@ -1,0 +1,8 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.10.0.schema.json
+PackageIdentifier: NoramuAIO.Kirlo
+PackageVersion: '1.0.0'
+PackageLocale: fr-FR
+ShortDescription: Dock, barre de menus et environnement de bureau inspiré de macOS pour Windows 10 et 11.
+Description: Kirlo (un fork indépendant de Muelle) remplace la barre des tâches Windows par un dock personnalisable, une barre de menus, un Menu Démarrer, un Centre de contrôle avec mixeur de volume, un Centre de notifications et calendrier, des sélecteurs Alt+Tab et Win+Tab et un tableau de bord IA. Quitter ou désinstaller Kirlo restaure la barre des tâches Windows.
+ManifestType: locale
+ManifestVersion: 1.10.0

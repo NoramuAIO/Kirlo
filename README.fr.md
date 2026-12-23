@@ -1,136 +1,113 @@
 <div align="center">
 
-<img width="50%" alt="Muelle" src="https://github.com/user-attachments/assets/8c715a53-a0df-4780-9dd4-09ce3ccd9043" />
+<img width="128" height="128" alt="Logo de Kirlo" src="assets/brand/kirlo-preview.png" />
 
-  **Un dock léger, inspiré de macOS, pour Windows 10 et 11.**
+# Kirlo
 
-  Muelle remplace la barre des tâches de Windows par un dock personnalisable et
-  une barre de menus facultative à la manière de macOS.
+### Un environnement de bureau moderne inspiré de macOS pour Windows 10 et 11 : Dock, Barre de menus, Menu Démarrer, Centre de contrôle, Centre de notifications et sélecteurs de fenêtres
 
-  [English](README.md) · [Español](README.es.md) · **Français**
+[![Plateforme](https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-0078D6?style=flat-square&logo=windows)](https://github.com/NoramuAIO/Kirlo/releases)
+[![Technologie](https://img.shields.io/badge/Construit%20avec-Rust%20%2B%20Tauri-dea584?style=flat-square&logo=rust)](Cargo.toml)
+[![Fork de Muelle](https://img.shields.io/badge/Fork%20de-crafter--station%2FMuelle-6e5494?style=flat-square&logo=github)](https://github.com/crafter-station/Muelle)
+[![Licence : MIT](https://img.shields.io/badge/Licence-MIT-2ea44f?style=flat-square)](LICENSE)
+
+[English](README.md) · [Español](README.es.md) · **Français**
+
+[Nouveautés de Kirlo](#-nouveautés-dans-kirlo) · [Dock et Barre de menus](#-fonctionnalités-principales-du-dock-et-de-la-barre-de-menus) · [Installation](#-installation) · [Compiler depuis les sources](#-compiler-depuis-les-sources) · [Configuration en direct](#-configuration-en-direct-par-surface) · [Confidentialité](#-confidentialité) · [Crédits](#-crédits-et-licence)
+
 </div>
 
-<img width="1500" height="436" alt="Le dock et la barre de menus de Muelle" src="https://github.com/user-attachments/assets/3c91b488-214d-453d-a8c2-a9e0dc7f245e" />
+> **Avis de fork indépendant :** **Kirlo** est un fork indépendant de **[Muelle](https://github.com/crafter-station/Muelle)** par **[crafter-station](https://github.com/crafter-station)** (Licence MIT). Il est maintenu de manière autonome avec sa propre feuille de route, son identité et ses versions, et n'est ni affilié ni approuvé par le projet Muelle d'origine.
+> Kirlo conserve l'architecture native DirectComposition/Direct2D et la légèreté de Muelle (en portant sélectivement les correctifs jusqu'à `v0.1.48`–`v0.1.49`), tout en l'étendant en un shell Windows complet doté de son propre Menu Démarrer, Centre de contrôle, Centre de notifications et de concentration, Alt+Tab / Win+Tab personnalisés, widgets de Dock modulables et tableau de bord interactif d'utilisation de l'IA.
 
-<img width="1000" height="259" alt="Agrandissement des icônes du dock" src="https://github.com/user-attachments/assets/e5b2ce63-cec1-4d1d-8ef1-a4fa1c668c40" />
+---
 
+## ✨ Nouveautés dans Kirlo
 
-Agrandissement fluide, aperçus des fenêtres en direct et effet génie facultatif à la réduction.
+Au-delà du dock et de la barre de menus de Muelle, Kirlo unifie les surfaces essentielles du bureau Windows en Rust natif accéléré par GPU :
 
-| Mascotte Clawd | Effet génie à la réduction |
-| :---: | :---: |
-| ![GIF montrant la mascotte au-dessus du dock et de la barre de menus](https://github.com/user-attachments/assets/580b235e-6141-493a-a333-8f2b96f3acca) | ![GIF montrant une fenêtre réduite dans le dock avec l'effet génie](https://github.com/user-attachments/assets/878503a8-7286-445d-826b-41c18da013bc) |
-| **Aperçu de l'utilisation** | **Détail de l'utilisation** |
-| ![GIF montrant le dock et la barre de menus qui se masquent et réapparaissent automatiquement](https://github.com/user-attachments/assets/60a8f7c0-20fc-429b-977f-d5b4b7d97d88) | ![GIF montrant une fenêtre réduite dans le dock avec l'effet génie](https://github.com/user-attachments/assets/fbf21cf6-c1c0-4173-9d68-ae883f0d2a45) |
+| Surface | Points forts |
+| :--- | :--- |
+| **Menu Démarrer personnalisé** | Hook clavier bas niveau pour la touche `Win` sur un thread dédié haute priorité (fiable avec les apps et jeux plein écran), classement par fréquence d'utilisation, recherche dans les Paramètres Windows, gestion complète du clavier/IME et de `Ctrl+A`, cartes et widget de catégories, catégories personnalisées et masquables, barre épinglée défilable et plafonnée, désinstallation directe, titres/icônes des jeux `.url` Steam, surveillance en temps réel du Menu Démarrer et migration automatique des mises à jour versionnées. |
+| **Centre de contrôle et Mixeur de volume** | Paramètres rapides en verre dépoli (`Win+A`, `Ctrl+Win+V`) avec boutons Wi-Fi et Bluetooth adaptés au matériel, curseurs de volume lissés sur GPU, sélecteur de sortie audio et **mixeur de volume par application**. |
+| **Centre de notifications, Calendrier et Concentration** | Bannières de notification personnalisées (`notificationsCustomToasts`) avec boutons interactifs `<action>` (ex. **Ignorer** / **Répéter** pour les alarmes et minuteurs Horloge via UI Automation), suppression des bannières natives, calendrier complet avec vue mois/années et minuteur de concentration intégré. |
+| **Alt+Tab et Win+Tab personnalisés** | Sélecteur Alt+Tab composé par GPU préservant l'état maximisé des fenêtres sans les réduire, et vue des tâches Win+Tab permettant de changer de bureau virtuel et de déplacer des fenêtres entre bureaux. |
+| **Widgets du Dock et placement flexible** | Carte météo (icônes vectorielles Meteocons de Bas Milius, en-tête animé et prévisions glissantes sur 24 h), horloge du Dock et icônes d'état (Centre de contrôle, Son, Réseau, Bluetooth, Batterie, Recherche, Vue des tâches, Widgets, Notifications) plaçables dans la Barre de menus ou sur 4 emplacements du Dock (`farLeft`, `dockLeft`, `dockRight`, `farRight`). |
+| **Tableau de bord d'utilisation IA** | Suivi des quotas **Claude Code**, **Codex**, **OpenCode Go**, **Z.ai GLM Coding Plan**, **Gemini CLI** et **Antigravity** indépendamment dans la Barre de menus et/ou le Dock, en mode compact ou détaillé avec graphiques d'historique Direct2D. |
+| **Ergonomie du bureau** | Ancrage collé au bord de l'écran lorsque des widgets s'ouvrent alors que le Dock ou la Barre de menus est masqué, réservation optionnelle de l'espace de travail en mode *Toujours visible* (`dockReserveSpace`), filtrage des installateurs/hôtes système dans le Dock (`dockHideSystemHosts`), capsule multimédia compacte sous les aperçus, panneau d'icônes cachées avec clic gauche/droit natif et option `runAsAdmin` pour les jeux lancés en administrateur. |
+| **Paramètres organisés avec recherche** | Application Paramètres Tauri réorganisée par catégories avec recherche instantanée, enregistrement en direct et **10 langues** (anglais, turc, espagnol, français, chinois simplifié, hindi, arabe, bengali, portugais et russe). |
 
-## Fonctionnalités
+---
 
-- Dock effet verre, avec un agrandissement fluide des icônes sous le pointeur.
-- Choisissez le bord de l'écran dans Réglages → Dock → *Position à l'écran* :
-  gauche, bas ou droite. Le bas est la position par défaut.
-- Lancer, épingler, réorganiser et gérer les apps, y compris les apps récentes
-  et les fenêtres ouvertes.
-- Regrouper des apps épinglées dans une seule icône du dock : déposez une app
-  sur une autre, cliquez sur le groupe pour déployer ses apps en éventail, et
-  sortez-en une de l'éventail pour la retirer du groupe.
-- Survolez une app qui a plusieurs fenêtres pour afficher leurs aperçus en
-  direct, avec leur titre ; cliquez sur un aperçu pour passer à cette fenêtre.
-  Faites défiler les aperçus pour voir plus de fenêtres, ou appuyez sur Échap
-  pour les fermer.
-- Les fenêtres réduites se rangent dans l'icône de leur app avec l'effet
-  génie ; activez Réglages → Fenêtres → *Afficher les fenêtres réduites* pour
-  les garder plutôt sous forme de miniatures en direct à droite du dock.
-- Cliquer sur l'app déjà au premier plan la réduit, comme dans la barre des
-  tâches de Windows.
-- Clic droit sur une app pour voir sa liste de raccourcis, avec icônes, comme
-  dans la barre des tâches de Windows : éléments épinglés et récents, ses
-  catégories et ses tâches.
-- Glisser-déposer des fichiers sur les apps, les Téléchargements ou la
-  Corbeille.
-- Un dossier de raccourcis à droite du dock : son contenu s'ouvre en menu, avec
-  un sous-menu pour chaque dossier qu'il contient, comme une barre d'outils de
-  la barre des tâches de Windows 10.
-- Visibilité du dock et de la barre de menus : toujours visibles,
-  automatique ou intelligente (masqués seulement quand la fenêtre active passe
-  dessous).
-- Apparence : suivre Windows, ou choisir Clair, Sombre, Verre dépoli,
-  Transparent ou Aurora ; plus une galerie de fonds d'écran hors ligne.
-- Un moniteur système facultatif dans la barre de menus : processeur, mémoire
-  et débit réseau.
-- Une mascotte en pixel art pour les moments qui comptent : forfaits IA,
-  batterie, réseau, corbeille et un bonjour chaque jour. Choisissez le crabe de
-  Claude, un chat, un renard, un capybara, un mochi ou une fille ; le rappel de
-  pause est facultatif et désactivé par défaut.
-- Niveau de batterie facultatif pour les souris et casques compatibles
-  connectés. Activez Réglages → Barre de menus → *Afficher la batterie des
-  accessoires* ; l'option est désactivée par défaut.
-- Une barre de menus en haut de l'écran avec l'app au premier plan, l'heure, le
-  réseau, le volume et la batterie, la langue de saisie, le micro et la caméra
-  en cours d'utilisation, les icônes masquées de la zone de notification, ainsi
-  que les boutons Rechercher, Affichage des tâches et Widgets s'ils figurent
-  dans votre barre des tâches Windows.
-  Avec plusieurs écrans, chaque écran affiche la barre.
-- Un îlot arrondi dans la barre de menus pour les limites d'utilisation de
-  Claude Code, Codex, OpenCode Go, Z.ai GLM Coding Plan, Gemini CLI et
-  Antigravity. Z.ai affiche ses quotas sur 5 heures et sur une semaine ; les
-  quotas Gemini Pro et Flash s'affichent séparément quand ils sont disponibles.
-  Claude utilise la connexion Code, avec un secours local Desktop si le compte
-  et l'organisation sont vérifiés et si la mesure date de moins de 20 minutes.
-  Aucune session de navigateur ni aucun déchiffrement des identifiants Desktop.
-- Une app Réglages avec changements en direct et effet génie configurable.
-  Neuf langues : anglais, espagnol, français, chinois simplifié, hindi, arabe,
-  bengali, portugais et russe. Choisissez une langue ou suivez automatiquement Windows.
+## 🧩 Fonctionnalités principales du Dock et de la Barre de menus
 
-L'effet génie est **activé par défaut** et se désactive dans Réglages →
-Fenêtres. Tant qu'il est activé, Muelle désactive temporairement les
-transitions de Windows pour les fenêtres qu'il suit, afin de pouvoir jouer son
-animation de réduction ; ces transitions sont rétablies à la fermeture de
-Muelle.
+Héritées et enrichies depuis **[Muelle](https://github.com/crafter-station/Muelle)** :
 
-## Installer
+- **Dock effet verre** avec agrandissement fluide au survol et placement **en bas, à gauche ou à droite**.
+- **Gestion des applications** : lancer, épingler, réorganiser, regrouper des applications épinglées en dossiers, glisser-déposer des fichiers sur des apps, Téléchargements ou la Corbeille, et accéder aux Jump Lists Windows par clic droit.
+- **Aperçus en direct et effet Génie** : survolez une application multi-fenêtres pour prévisualiser et basculer entre ses fenêtres ; les fenêtres réduites se replient avec l'animation Génie ou restent en miniatures en direct dans le Dock.
+- **Modes de visibilité** : **Toujours visible** (avec réservation optionnelle pour les fenêtres maximisées), **Automatique** (masquage fluide à vitesse réglable) ou **Intelligent** (se masque uniquement lorsqu'une fenêtre active passe dessous).
+- **Apparence et fonds d'écran** : suivre Windows ou choisir Clair, Sombre, Verre dépoli, Transparent ou Liquid Glass, couleurs/opacité personnalisées lors du masquage et galerie de fonds d'écran avec rotation automatique.
+- **Barre de menus supérieure** : nom de l'application active, horloge, réseau (Ethernet ouvre `ms-settings:network-ethernet`), volume et médias à la molette, moniteur système (CPU, mémoire, réseau), indicateurs micro/caméra, icônes cachées, niveau de batterie d'accessoires sans fil compatibles et prise en charge multi-écrans.
+- **Mascottes pixel-art animées** : Père Noël, crabe de Claude, chat, renard, capybara, mochi et personnage féminin réagissant aux événements système, à l'utilisation IA, à la batterie et aux rappels de pause.
+- **Lancement fiable et icônes toujours à jour** : préserve le dossier de travail (`WorkingDirectory`), les arguments et la casse disque des raccourcis `.lnk` (corrigeant OBS Studio, Epic Games Launcher, etc.), avec cache d'icônes `WDI5` sensible à la taille, à l'horodatage, aux raccourcis et aux paquets MSIX.
 
-**[Télécharger Muelle-Setup.exe](https://github.com/crafter-station/Muelle/releases/latest/download/Muelle-Setup.exe)**
-(Windows 10 version 1903 ou ultérieure, ou Windows 11 ; 64 bits) ou choisissez
-une version dans les [Releases](https://github.com/crafter-station/Muelle/releases).
+> L'effet Génie est **activé par défaut** et peut être désactivé dans **Paramètres → Fenêtres**. Lorsqu'il est actif, Kirlo désactive temporairement les transitions natives de réduction et les rétablit à la fermeture.
 
-1. Lancez `Muelle-Setup.exe`. Il s'installe pour votre seul compte : sans
-   droits d'administrateur, sans assistant, en deux secondes environ.
-2. Muelle est récent : SmartScreen peut ne pas encore le reconnaître et
-   indiquer qu'il a protégé votre ordinateur. Choisissez **Informations
-   complémentaires → Exécuter quand même**. Voir la
-   [politique de signature du code](https://muelle.crafter.run/code-signing-policy).
-3. Ouvrez **Muelle** depuis le menu Démarrer, puis choisissez **Dock** pour
-   personnaliser le dock et la barre de menus.
+---
 
-## Essayer sous Windows
+## 📦 Installation
+
+### Installateur direct (recommandé)
+
+1. Téléchargez la dernière version de **`Kirlo_1.0.0_x64-setup.exe`** (ou **`Kirlo-Setup.exe`**) depuis [Releases](https://github.com/NoramuAIO/Kirlo/releases) (ou compilez-la localement avec `.\scripts\build-installer.ps1`).
+2. Lancez l'installateur sur **Windows 10 (version 1903 ou ultérieure)** ou **Windows 11 (64 bits)**. L'installation se fait par utilisateur sans droits administrateur.
+3. Les versions communautaires n'étant pas signées commercialement, Windows SmartScreen peut afficher un avertissement : cliquez sur **Informations complémentaires → Exécuter quand même**.
+4. Lancez **Kirlo** depuis le Menu Démarrer puis faites un clic droit sur le Dock ou la Barre de menus pour ouvrir les **Paramètres**.
+
+### Manifestes WinGet
+
+Les manifestes WinGet validés pour `NoramuAIO.Kirlo` sont disponibles dans `packaging/winget/manifests/n/NoramuAIO/Kirlo/` :
+
+```powershell
+# Installer depuis le dossier local de manifestes (nécessite l'option manifestes locaux dans winget)
+winget install --manifest packaging/winget/manifests/n/NoramuAIO/Kirlo/1.0.0
+```
+
+Une fois soumis et indexé dans `microsoft/winget-pkgs`, Kirlo pourra également s'installer avec :
+
+```powershell
+winget install NoramuAIO.Kirlo
+```
+
+> **Astuce pour les jeux plein écran en administrateur :** Si vous jouez à des titres exécutés en mode administrateur (comme certains jeux avec anti-cheat) et souhaitez que la touche `Win` ouvre toujours le Menu Démarrer de Kirlo, activez **Paramètres → Système → Exécuter en tant qu'administrateur**.
+
+---
+
+## 🛠️ Compiler depuis les sources
 
 ### Prérequis
 
-- Windows 10 (version 1903 ou ultérieure) ou Windows 11. Sous Windows 10, le
-  dock et la barre de menus sont opaques plutôt qu'en verre : Windows 10 n'offre
-  pas de flou d'arrière-plan aux applications de bureau.
-- Rust avec la chaîne d'outils MSVC et les Visual Studio C++ Build Tools
-- Node.js et pnpm
+- **Windows 10 (1903+)** ou **Windows 11 (x64)** *(Windows 11 active le flou acrylique natif ; Windows 10 utilise des surfaces opaques)*
+- **Rust** (chaîne MSVC) + **Visual Studio C++ Build Tools**
+- **Node.js** et **pnpm**
+- *(Optionnel, pour l'installateur)* **NSIS** (`makensis`)
 
-### Lancer le dock
-
-Depuis la racine du dépôt :
+### Lancer le Dock en développement
 
 ```powershell
 cargo run -p muelle
 ```
 
-Le dock masque la barre des tâches tant qu'il tourne. Appuyez sur **Ctrl+C**
-dans le terminal pour le quitter ; Muelle devrait rétablir la barre des tâches
-automatiquement. S'il faut la rétablir à la main :
+Kirlo masque la barre des tâches Windows pendant son exécution. Appuyez sur **Ctrl+C** pour quitter proprement et la restaurer, ou restaurez-la manuellement :
 
 ```powershell
 cargo run -p muelle -- --restore
 ```
 
-### Lancer Réglages
+### Lancer les Paramètres en développement
 
-Laissez le dock tourner, ouvrez un second terminal et lancez :
+Pendant que le dock tourne, exécutez dans un second terminal :
 
 ```powershell
 cd apps\settings
@@ -138,60 +115,67 @@ pnpm install
 pnpm tauri dev
 ```
 
-La fenêtre native de Réglages s'ouvre. Les changements de l'interface se
-rechargent à chaud ; après une modification du backend Rust, relancez
-`tauri dev`. Les changements de réglages s'appliquent au dock en cours
-d'exécution.
+### Construire l'installateur Windows (NSIS)
 
-## Compiler et tester
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1
+```
 
-Depuis la racine du dépôt :
+Produit `target\release\bundle\nsis\Kirlo_<version>_x64-setup.exe`.
+
+### Vérification et tests
 
 ```powershell
 cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --locked
+pnpm --dir apps/settings test
+pnpm --dir apps/settings build
 ```
 
-Pour compiler l'interface de Réglages :
+---
 
-```powershell
-cd apps\settings
-pnpm build
-```
+## ⚙️ Configuration en direct par surface
 
-## Organisation du projet
+En complément de l'application Paramètres, Kirlo écrit des fichiers JSON lisibles dans `%APPDATA%\Muelle\configs\` rechargés automatiquement à chaud :
+
+- `dock.json` — Disposition du Dock, emplacement, couleurs de masquage et position des widgets
+- `menubar.json` — Dimensions, typographie, icônes de droite et pas de volume
+- `start.json` — Menu Démarrer, limites d'épinglage, catégories et menu contextuel
+- `calendar.json` — Sections du Centre de notifications/calendrier, début de semaine et thème
+- `control_center.json` — Disposition et vignettes du Centre de contrôle
+- `alt_tab.json` / `win_tab.json` — Apparence et comportement des sélecteurs personnalisés
+- `accessories.json` — Préférences du panneau de batterie d'accessoires
+
+---
+
+## 🗂️ Architecture du projet
 
 | Chemin | Rôle |
-|---|---|
-| `apps/dock` | Dock Windows natif |
-| `apps/settings` | App de bureau Tauri pour les réglages |
-| `crates/muelle-core` | Logique de disposition et d'animation, indépendante de la plateforme |
-| `crates/muelle-shell` | Intégration au shell Windows |
-| `crates/muelle-config` | Réglages partagés et persistance |
-| `muelle` | Site web Astro |
+| :--- | :--- |
+| `apps/dock` | Binaire natif Windows (Dock, Barre de menus, Menu Démarrer, Centre de contrôle, Notifications, Sélecteurs) |
+| `apps/settings` | Application Paramètres Tauri + React |
+| `crates/muelle-core` | Logique de mise en page, agrandissement, liste d'apps et animations indépendante de la plateforme |
+| `crates/muelle-shell` | Intégration Windows (Win32, COM, DWM, UIA, hooks, lanceur, cache d'icônes, mixeur audio) |
+| `crates/muelle-config` | Schéma de configuration partagé, fichiers par surface et historique d'utilisation |
+| `assets/brand` | Logos et icônes de Kirlo |
+| `packaging/winget` | Modèles et manifestes WinGet pour `NoramuAIO.Kirlo` |
+| `scripts` | Scripts de compilation, empaquetage NSIS et automatisation WinGet |
 
-## Confidentialité
+---
 
-Muelle ne collecte aucune donnée, n'a pas de télémétrie et n'envoie jamais rien
-au projet. Il fait deux sortes de requêtes réseau, toutes deux facultatives :
+## 🔒 Confidentialité
 
-- **Mises à jour :** Réglages demande à GitHub Releases s'il existe une
-  nouvelle version à son ouverture, et une fois par jour, quelques minutes
-  après l'allumage de l'ordinateur, Muelle fait de même en arrière-plan et
-  installe ce qu'il trouve (le dock lui-même n'utilise jamais le réseau).
-  Désactivez l'installation dans Réglages → Système → *Installer
-  automatiquement les mises à jour*, ou le tout avec *Rechercher
-  automatiquement les mises à jour*.
-- **Utilisation des fournisseurs d'IA :** tant qu'un client pris en charge
-  tourne, Muelle lit sa connexion locale existante et demande à ce fournisseur
-  les limites disponibles de l'abonnement toutes les cinq minutes tant que
-  l'îlot est visible, ou quand vous appuyez sur Actualiser. Pour Gemini CLI et
-  Antigravity, les quotas Gemini Pro et Flash s'affichent séparément quand ils
-  sont disponibles ; Antigravity est interrogé via son service local. Les
-  identifiants restent en mémoire et ne sont jamais enregistrés par Muelle.
-  Pour Z.ai Coding Plan, Muelle lit la clé dans le fichier local `auth.json`
-  d'OpenCode ou dans `ZAI_API_KEY` / `ZHIPU_API_KEY`, puis l'envoie au service
-  de quotas de Z.ai. Désactivez les requêtes dans Réglages → Barre de menus →
-  *Afficher l'utilisation des fournisseurs d'IA*.
+Kirlo **ne collecte aucune télémétrie** et n'envoie aucune donnée vers des serveurs Kirlo ou Muelle. Toutes les fonctionnalités réseau sont facultatives et désactivables dans les Paramètres :
 
-Détails : [muelle.crafter.run/privacy](https://muelle.crafter.run/privacy).
+- **Utilisation des fournisseurs d'IA :** Interroge uniquement les sessions locales des outils d'IA déjà actifs. Les identifiants restent en mémoire et ne sont jamais enregistrés.
+- **Météo :** Envoie des coordonnées approximatives ou une ville saisie manuellement à [Open-Meteo](https://open-meteo.com/) (recherche via [GeoNames](https://www.geonames.org/), CC BY 4.0) et utilise [BigDataCloud](https://www.bigdatacloud.com/docs/free-api/free-reverse-geocode-to-city-api) uniquement avec le consentement de localisation Windows.
+- **Mises à jour :** La vérification automatique peut être désactivée dans **Paramètres → Système**.
+
+---
+
+## 🙏 Crédits et licence
+
+- **Base d'origine :** Fork indépendant de **[Muelle](https://github.com/crafter-station/Muelle)** par **[crafter-station](https://github.com/crafter-station)** et tous les contributeurs de Muelle. Un grand merci à l'équipe Muelle pour l'architecture native d'origine, l'effet Génie et les bibliothèques centrales.
+- **Icônes météo :** Icônes vectorielles par **[Bas Milius — Meteocons](https://github.com/basmilius/weather-icons)** (Licence MIT).
+- **Licence :** Distribué sous **[Licence MIT](LICENSE)**, comme Muelle.

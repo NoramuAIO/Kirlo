@@ -5,19 +5,19 @@ param([Parameter(Mandatory)][string]$ManifestDirectory)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$id = 'CrafterStation.Muelle'
+$id = 'NoramuAIO.Kirlo'
 $installer = Get-Content -LiteralPath (Join-Path $ManifestDirectory "$id.installer.yaml") -Raw
 $version = [regex]::Match($installer, "(?m)^PackageVersion: '?([0-9]+\.[0-9]+\.[0-9]+)'?\s*$").Groups[1].Value
 $sha256 = [regex]::Match($installer, '(?m)^\s+InstallerSha256: ([A-Fa-f0-9]{64})\s*$').Groups[1].Value
-if (-not $version -or -not $sha256 -or $installer -notmatch '(?m)^PackageIdentifier: CrafterStation\.Muelle\s*$') {
-    throw 'Expected a generated, validated CrafterStation.Muelle installer manifest.'
+if (-not $version -or -not $sha256 -or $installer -notmatch '(?m)^PackageIdentifier: NoramuAIO\.Kirlo\s*$') {
+    throw 'Expected a generated, validated NoramuAIO.Kirlo installer manifest.'
 }
 # WinGetCreate does not support fine-grained PATs, including ones that can
 # read all public repositories. They cannot perform this cross-repository flow.
 if ($env:WINGET_CREATE_GITHUB_TOKEN -clike 'github_pat_*') {
     throw 'WINGET_TOKEN is a fine-grained PAT, which WinGetCreate does not support. Create a token under GitHub Settings > Developer settings > Personal access tokens > Tokens (classic), select public_repo, replace the WINGET_TOKEN Actions secret, and rerun this same published version with Submit enabled. See https://github.com/settings/tokens/new and CODE-SIGNING.md.'
 }
-$headers = @{ Accept = 'application/vnd.github+json'; 'User-Agent' = 'Muelle-WinGet' }
+$headers = @{ Accept = 'application/vnd.github+json'; 'User-Agent' = 'Kirlo-WinGet' }
 $lookupToken = if ($env:WINGET_CREATE_GITHUB_TOKEN) { $env:WINGET_CREATE_GITHUB_TOKEN } else { $env:GH_TOKEN }
 if ($lookupToken) { $headers.Authorization = "Bearer $lookupToken" }
 function Get-GitHubJson([string]$Path) {
@@ -33,7 +33,7 @@ function Write-Result([string]$Message) {
 }
 
 # Idempotent retries: do not replace a published hash or open duplicate PRs.
-$existing = Get-GitHubJson "repos/microsoft/winget-pkgs/contents/manifests/c/CrafterStation/Muelle/$version/$id.installer.yaml"
+$existing = Get-GitHubJson "repos/microsoft/winget-pkgs/contents/manifests/n/NoramuAIO/Kirlo/$version/$id.installer.yaml"
 if ($existing) {
     $published = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($existing.content))
     if ($published -notmatch "(?im)^\s*InstallerSha256: $sha256\s*$") {
@@ -58,9 +58,9 @@ if (-not $env:WINGET_CREATE_GITHUB_TOKEN) {
 }
 
 # Pin both version and digest; do not execute an unverified latest download.
-$tool = Join-Path ([IO.Path]::GetTempPath()) "muelle-wingetcreate-$([guid]::NewGuid()).exe"
+$tool = Join-Path ([IO.Path]::GetTempPath()) "kirlo-wingetcreate-$([guid]::NewGuid()).exe"
 try {
-    $package = Get-GitHubJson 'repos/microsoft/winget-pkgs/contents/manifests/c/CrafterStation/Muelle'
+    $package = Get-GitHubJson 'repos/microsoft/winget-pkgs/contents/manifests/n/NoramuAIO/Kirlo'
     $kind = if ($package) { 'New version' } else { 'New package' }
     Invoke-WebRequest 'https://github.com/microsoft/winget-create/releases/download/v1.28.1.0/wingetcreate.exe' -OutFile $tool -TimeoutSec 120
     if ((Get-FileHash -LiteralPath $tool -Algorithm SHA256).Hash -ne '63D980BA79E97042395BD6EB5992C2DB9E01E9E7A8A22958A95C288F27310413') {

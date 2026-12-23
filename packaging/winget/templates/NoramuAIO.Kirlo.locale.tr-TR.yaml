@@ -1,0 +1,8 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.10.0.schema.json
+PackageIdentifier: NoramuAIO.Kirlo
+PackageVersion: '{{VERSION}}'
+PackageLocale: tr-TR
+ShortDescription: Windows 10 ve 11 için modern, macOS esintili dock, üst bar ve masaüstü kabuğu.
+Description: Kirlo (Muelle'nin bağımsız bir forku), Windows görev çubuğunun yerine özelleştirilebilir bir dock, üst menü çubuğu, özel Başlat menüsü, uygulama bazlı ses karıştırıcılı Kontrol Merkezi, Bildirim ve Takvim Merkezi, özel Alt+Tab ve Win+Tab geçiş ekranları ve AI kullanım paneli sunar. Çıkıldığında veya kaldırıldığında Windows görev çubuğu geri yüklenir.
+ManifestType: locale
+ManifestVersion: 1.10.0

@@ -1,126 +1,113 @@
 <div align="center">
 
-<img width="50%" alt="Muelle" src="https://github.com/user-attachments/assets/8c715a53-a0df-4780-9dd4-09ce3ccd9043" />
+<img width="128" height="128" alt="Logo de Kirlo" src="assets/brand/kirlo-preview.png" />
 
-  **Un dock ligero, inspirado en macOS, para Windows 10 y 11.**
+# Kirlo
 
-  Ampliación suave, miniaturas de ventanas en vivo y un efecto genio opcional al minimizar.
+### Un entorno de escritorio moderno inspirado en macOS para Windows 10 y 11: Dock, Barra superior, Menú Inicio, Centro de control, Centro de notificaciones y cambiadores de ventanas
 
-  [English](README.md) · **Español** · [Français](README.fr.md)
+[![Plataforma](https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-0078D6?style=flat-square&logo=windows)](https://github.com/NoramuAIO/Kirlo/releases)
+[![Tecnología](https://img.shields.io/badge/Hecho%20con-Rust%20%2B%20Tauri-dea584?style=flat-square&logo=rust)](Cargo.toml)
+[![Fork de Muelle](https://img.shields.io/badge/Fork%20de-crafter--station%2FMuelle-6e5494?style=flat-square&logo=github)](https://github.com/crafter-station/Muelle)
+[![Licencia: MIT](https://img.shields.io/badge/Licencia-MIT-2ea44f?style=flat-square)](LICENSE)
+
+[English](README.md) · **Español** · [Français](README.fr.md)
+
+[Novedades de Kirlo](#-novedades-en-kirlo) · [Dock y Barra superior](#-funciones-principales-del-dock-y-la-barra-superior) · [Instalación](#-instalación) · [Compilar desde el código](#-compilar-desde-el-código-fuente) · [Configuración en vivo](#-configuración-en-vivo-por-superficie) · [Privacidad](#-privacidad) · [Créditos](#-créditos-y-licencia)
+
 </div>
 
-Muelle sustituye la barra de tareas de Windows por un dock personalizable y una
-barra superior opcional al estilo de macOS. Está hecho para Windows 10 y 11 y sigue
-en desarrollo activo.
+> **Aviso de fork independiente:** **Kirlo** es un fork independiente de **[Muelle](https://github.com/crafter-station/Muelle)** creado por **[crafter-station](https://github.com/crafter-station)** (Licencia MIT). Se mantiene de forma independiente con su propia hoja de ruta, identidad y lanzamientos, y no está afiliado ni respaldado por el proyecto original Muelle.
+> Kirlo conserva la arquitectura nativa DirectComposition/Direct2D y la ligereza de Muelle (portando selectivamente correcciones de `v0.1.48`–`v0.1.49`), y la amplía hasta convertirla en un entorno completo para Windows con Menú Inicio propio, Centro de control, Centro de notificaciones y enfoque, Alt+Tab / Win+Tab personalizados, widgets flexibles en el Dock y un panel interactivo de uso de IA.
 
-<img width="1919" height="1008" alt="Muelle en Windows 11" src="https://github.com/user-attachments/assets/b6c44203-c425-43fb-adf5-e2edd2f02257" />
+---
 
-## Funciones
+## ✨ Novedades en Kirlo
 
-- Dock de cristal con ampliación suave de los iconos bajo el cursor.
-- Elige en Ajustes → Dock → *Posición en pantalla* si el dock va a la izquierda,
-  abajo o a la derecha. Abajo es la posición predeterminada.
-- Abrir, fijar, reordenar y gestionar apps, incluidas las recientes y las ventanas abiertas.
-- Agrupar apps fijadas en un solo icono del dock: suelta una app sobre otra, haz
-  clic en el grupo para desplegar sus apps en abanico y arrastra una fuera del
-  abanico para sacarla.
-- Las ventanas minimizadas se guardan en el icono de su app con el efecto genio;
-  activa Ajustes → Ventanas → *Mostrar ventanas minimizadas* para verlas como
-  miniaturas en vivo a la derecha del dock.
-- Clic en la app que ya está delante para minimizarla, como en la barra de Windows.
-- Pasa por una miniatura para inspeccionar la ventana a tamaño real sin activarla.
-- Clic derecho en una app para ver su lista de saltos, con iconos, como en la
-  barra de Windows: elementos anclados y recientes, sus categorías y sus tareas.
-- Arrastrar y soltar archivos sobre apps, Descargas o la Papelera.
-- Una carpeta de accesos directos a la derecha del dock: su contenido se abre
-  como un menú, con un submenú para cada carpeta, como una barra de
-  herramientas de la barra de tareas de Windows 10.
-- Visibilidad del dock y de la barra superior: siempre visibles, automática o
-  inteligente (se ocultan solo mientras la ventana activa llega debajo).
-- Apariencia: seguir a Windows o elegir Claro, Oscuro, Cristal esmerilado,
-  Transparente o Liquid Glass; además, una galería con cambio automático opcional.
-  Las vistas previas vienen incluidas; Windows alterna los originales descargados sin conexión.
-- Monitor del sistema opcional en la barra superior: CPU, memoria y velocidad
-  de red.
-- Una mascota en pixel art para los momentos que importan: planes de IA,
-  batería, red, papelera y un saludo cada día. Elige el cangrejo de Claude, un
-  gato, un zorro, un capibara, un mochi o una chica; el recordatorio de
-  descanso es opcional y viene desactivado.
-- Porcentaje de batería de ratones y auriculares compatibles. Se activa en
-  Ajustes → Barra superior → *Mostrar batería de accesorios*; viene desactivado.
-- Barra superior con la app en primer plano, hora, red, volumen y batería, el idioma
-  del teclado, el micrófono/cámara en uso y los iconos ocultos de la bandeja,
-  además de los botones de búsqueda y Vista de tareas si están activados en la
-  barra de Windows. El botón de Widgets viene desactivado; puedes activarlo en Ajustes.
-  Los iconos promovidos usan imágenes en caché de Windows y pueden no reflejar
-  animaciones o estados de voz/silencio en vivo; el panel de iconos ocultos es nativo.
-  Con varias pantallas, la barra aparece en cada una.
-- Una isla curva en la barra superior con los límites de Claude Code, Codex,
-  OpenCode Go, Z.ai GLM Coding Plan, Gemini CLI y Antigravity. Z.ai muestra
-  sus límites de 5 horas y de la semana; las cuotas de Gemini Pro y Flash
-  aparecen por separado cuando están disponibles.
-  Claude usa la sesión de Code, con respaldo local de Desktop si se verifican
-  la cuenta y la organización y la muestra no supera los 20 minutos.
-  No se lee la sesión del navegador ni se descifran credenciales de Desktop.
-- App de Ajustes con cambios en vivo y efecto genio configurable. Nueve idiomas:
-  español, inglés, francés, chino simplificado, hindi, árabe, bengalí, portugués y ruso.
-  Elige uno en el desplegable o sigue automáticamente el idioma de Windows.
+Sobre la base del dock y la barra superior de Muelle, Kirlo unifica las superficies clave del escritorio de Windows con renderizado nativo por GPU en Rust:
 
-El efecto genio está **activado por defecto** y se puede desactivar en Ajustes →
-Ventanas. Mientras está activo, Muelle
-desactiva las transiciones de Windows en las ventanas que sigue, para poder
-dibujar su animación; las devuelve al cerrarse.
+| Superficie | Aspectos destacados |
+| :--- | :--- |
+| **Menú Inicio personalizado** | Hook de teclado de bajo nivel para la tecla `Win` en un hilo dedicado de alta prioridad (estable frente a apps y juegos en pantalla completa), orden por uso frecuente, búsqueda en Ajustes de Windows, soporte completo de teclado/IME y `Ctrl+A`, tarjetas y widget de categorías, categorías personalizadas y ocultables, barra fijada desplazable con límite, desinstalación directa, títulos e iconos de juegos `.url` de Steam, vigilancia en tiempo real del Menú Inicio y migración automática de actualizaciones con ruta versionada. |
+| **Centro de control y Mezclador de volumen** | Ajustes rápidos estilo vidrio esmerilado (`Win+A`, `Ctrl+Win+V`) con controles de Wi-Fi y Bluetooth según hardware, deslizadores de volumen suavizados en GPU, selector de salida de audio y **mezclador de volumen por aplicación**. |
+| **Centro de notificaciones, Calendario y Enfoque** | Notificaciones emergentes personalizadas (`notificationsCustomToasts`) con botones interactivos `<action>` (por ejemplo, **Descartar** y **Posponer** en alarmas/temporizadores de Reloj vía UI Automation), supresión de banners nativos, calendario completo con vista de meses/años y temporizador de enfoque integrado. |
+| **Alt+Tab y Win+Tab personalizados** | Cambiador Alt+Tab compuesto en GPU que respeta el estado maximizado sin encoger ventanas, y vista de tareas Win+Tab para cambiar de escritorio virtual y mover ventanas entre escritorios. |
+| **Widgets del Dock y ubicación flexible** | Tarjeta del clima (iconos vectoriales Meteocons de Bas Milius, tarjeta animada y pronóstico de 24 horas continuas), reloj del Dock e iconos de estado (Centro de control, Sonido, Red, Bluetooth, Batería, Búsqueda, Vista de tareas, Widgets, Notificaciones) configurables en la Barra superior o en 4 posiciones del Dock (`farLeft`, `dockLeft`, `dockRight`, `farRight`). |
+| **Panel de uso de IA** | Seguimiento de cuotas para **Claude Code**, **Codex**, **OpenCode Go**, **Z.ai GLM Coding Plan**, **Gemini CLI** y **Antigravity** de forma independiente en la Barra superior y/o en el Dock, en modo compacto o detallado con gráficos históricos en Direct2D. |
+| **Ergonomía de escritorio** | Anclaje pegado al borde de la pantalla cuando se abren widgets con el Dock o la Barra superior ocultos, reserva opcional de área de trabajo en modo *Siempre visible* (`dockReserveSpace`), filtrado de instaladores/hosts del sistema en el Dock (`dockHideSystemHosts`), cápsula multimedia compacta en vistas previas, panel de iconos ocultos con clic izquierdo/derecho nativo y opción `runAsAdmin` para juegos con permisos de administrador. |
+| **Ajustes categorizados y con búsqueda** | App de Ajustes en Tauri reorganizada con búsqueda instantánea en todas las opciones, guardado en vivo y **10 idiomas** (inglés, turco, español, francés, chino simplificado, hindi, árabe, bengalí, portugués y ruso). |
 
-## Instalar
+---
 
-**[Descargar Muelle-Setup.exe](https://github.com/crafter-station/Muelle/releases/latest/download/Muelle-Setup.exe)**
-(Windows 10 versión 1903 o posterior, o Windows 11; 64 bits) o elige una versión en
-[Releases](https://github.com/crafter-station/Muelle/releases).
+## 🧩 Funciones principales del Dock y la Barra superior
 
-1. Ejecuta `Muelle-Setup.exe`. Se instala solo para tu usuario: sin permisos de
-   administrador, sin asistente, en unos dos segundos.
-2. Muelle es nuevo, así que SmartScreen puede no reconocerlo todavía y decir que
-   protegió tu PC. Elige **Más información → Ejecutar de todas formas**. Ver la
-   [política de firma de código](https://muelle.crafter.run/code-signing-policy).
-3. Aparece el dock y se oculta la barra de tareas de Windows. Desde entonces Muelle
-   se abre al iniciar Windows; puedes desactivarlo en Ajustes → Sistema.
+Heredadas y perfeccionadas a partir de **[Muelle](https://github.com/crafter-station/Muelle)**:
 
-Abre **Muelle** desde el menú Inicio (o clic derecho en el dock → *Ajustes de
-Muelle…*) para cambiar el dock. Ajustes también busca actualizaciones y las instala.
+- **Dock estilo vidrio** con ampliación fluida bajo el cursor y colocación **abajo, a la izquierda o a la derecha**.
+- **Gestión de aplicaciones**: abrir, fijar, reordenar, agrupar apps fijadas en carpetas, arrastrar y soltar archivos sobre apps, Descargas o Papelera, y listas de accesos directos (Jump Lists) nativas con clic derecho.
+- **Vistas previas en vivo y efecto Genio**: pasa el cursor sobre apps con varias ventanas para previsualizarlas y cambiar entre ellas; minimiza ventanas con la animación Genio o mantenlas como miniaturas en vivo.
+- **Modos de visibilidad**: **Siempre visible** (con reserva opcional de margen para ventanas maximizadas), **Automático** (ocultación suave con velocidad configurable) o **Inteligente** (se oculta solo cuando una ventana activa llega debajo).
+- **Apariencia y fondos de pantalla**: sigue a Windows o elige Claro, Oscuro, Cristal esmerilado, Transparente o Liquid Glass, además de colores/opacidad al ocultarse y galería de fondos con rotación automática.
+- **Barra superior**: nombre de la app activa, reloj, red (Ethernet abre `ms-settings:network-ethernet`), control de volumen y música con la rueda del ratón, monitor del sistema (CPU, memoria y red), indicadores de micrófono/cámara, iconos ocultos, batería de accesorios inalámbricos compatibles y soporte multimonitor.
+- **Mascotas pixel-art animadas**: Santa, el cangrejo de Claude, gato, zorro, capibara, mochi y chica que reaccionan a eventos del sistema, uso de IA, batería y descansos opcionales.
+- **Lanzamiento fiable e iconos siempre actualizados**: respeta la carpeta de inicio (`WorkingDirectory`), argumentos y mayúsculas/minúsculas de disco en accesos `.lnk` (corrigiendo OBS Studio, Epic Games Launcher, etc.), con caché de iconos `WDI5` que detecta cambios de tamaño, fecha, accesos directos y paquetes MSIX.
 
-Para salir de Muelle y volver a mostrar la barra de tareas, haz clic derecho en
-el dock → *Salir de Muelle*.
-Para quitarlo del todo: Configuración de Windows → Aplicaciones → Aplicaciones
-instaladas → Muelle → Desinstalar; la barra vuelve y no queda nada en marcha.
+> El efecto Genio está **activado por defecto** y puede desactivarse en **Ajustes → Ventanas**. Mientras está activo, Kirlo desactiva temporalmente las transiciones nativas de minimizado y las restaura al cerrar.
 
-## Probarlo desde el código
+---
 
-### Requisitos
+## 📦 Instalación
 
-- Windows 10 (versión 1903 o posterior) o Windows 11. En Windows 10 el dock y la
-  barra superior son sólidos en lugar de cristal: Windows 10 no ofrece desenfoque
-  de fondo a las apps de escritorio.
-- Rust con la toolchain MSVC y las Build Tools de C++ de Visual Studio
-- Node.js y pnpm
+### Instalador directo (recomendado)
 
-### Ejecutar el dock
+1. Descarga el último **`Kirlo_1.0.0_x64-setup.exe`** (o **`Kirlo-Setup.exe`**) desde [Releases](https://github.com/NoramuAIO/Kirlo/releases) (o compílalo con `.\scripts\build-installer.ps1`).
+2. Ejecútalo en **Windows 10 (versión 1903 o posterior)** o **Windows 11 (64 bits)**. Se instala por usuario sin requerir permisos de administrador.
+3. Al ser una compilación comunitaria sin firma comercial, Windows SmartScreen puede mostrar un aviso: elige **Más información → Ejecutar de todas formas**.
+4. Abre **Kirlo** desde el Menú Inicio y haz clic derecho en el Dock o la Barra superior para abrir **Ajustes**.
 
-Desde la raíz del repositorio:
+### Manifiestos de WinGet
+
+Los manifiestos validados de WinGet para `NoramuAIO.Kirlo` están incluidos en `packaging/winget/manifests/n/NoramuAIO/Kirlo/`:
+
+```powershell
+# Instalar desde la carpeta local de manifiestos (requiere habilitar manifiestos locales en winget)
+winget install --manifest packaging/winget/manifests/n/NoramuAIO/Kirlo/1.0.0
+```
+
+Una vez enviado e indexado en `microsoft/winget-pkgs`, también podrá instalarse con:
+
+```powershell
+winget install NoramuAIO.Kirlo
+```
+
+> **Consejo para juegos en pantalla completa como administrador:** Si juegas títulos con permisos elevados (como sistemas anti-cheat) y quieres que la tecla `Win` abra siempre el Menú Inicio de Kirlo, activa **Ajustes → Sistema → Ejecutar como administrador**.
+
+---
+
+## 🛠️ Compilar desde el código fuente
+
+### Requisitos previos
+
+- **Windows 10 (1903+)** o **Windows 11 (x64)** *(Windows 11 habilita el desenfoque acrílico nativo; Windows 10 usa superficies sólidas)*
+- **Rust** (toolchain MSVC) + **Visual Studio C++ Build Tools**
+- **Node.js** y **pnpm**
+- *(Opcional, para generar el instalador)* **NSIS** (`makensis`)
+
+### Ejecutar el Dock en desarrollo
 
 ```powershell
 cargo run -p muelle
 ```
 
-El dock oculta la barra de tareas mientras está en marcha. Pulsa **Ctrl+C** en la
-terminal para salir; Muelle debería devolver la barra solo. Para devolverla a mano:
+Kirlo oculta la barra de tareas de Windows mientras se ejecuta. Pulsa **Ctrl+C** para salir y restaurarla automáticamente, o restáurala de forma manual con:
 
 ```powershell
 cargo run -p muelle -- --restore
 ```
 
-### Ejecutar Ajustes
+### Ejecutar Ajustes en desarrollo
 
-Con el dock en marcha, abre otra terminal y ejecuta:
+Con el dock abierto, ejecuta en otra terminal:
 
 ```powershell
 cd apps\settings
@@ -128,60 +115,67 @@ pnpm install
 pnpm tauri dev
 ```
 
-Se abre la ventana de Ajustes. Los cambios de la interfaz se recargan solos; tras
-cambiar el backend en Rust, reinicia `tauri dev`. Los cambios de Ajustes se
-aplican al dock en marcha.
+### Generar el instalador de Windows (NSIS)
 
-## Compilar y probar
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build-installer.ps1
+```
 
-Consulta [CONTRIBUTING.md](CONTRIBUTING.md) para los requisitos de contribución
-y las pruebas que deben acompañar una PR.
+Genera `target\release\bundle\nsis\Kirlo_<versión>_x64-setup.exe`.
 
-Desde la raíz del repositorio:
+### Verificación y pruebas
 
 ```powershell
 cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --locked
+pnpm --dir apps/settings test
+pnpm --dir apps/settings build
 ```
 
-Para compilar la interfaz de Ajustes:
+---
 
-```powershell
-cd apps\settings
-pnpm build
-```
+## ⚙️ Configuración en vivo por superficie
 
-## Estructura
+Además de la interfaz gráfica de Ajustes, Kirlo guarda archivos JSON editables en `%APPDATA%\Muelle\configs\` que se recargan en vivo:
 
-| Ruta | Para qué |
-|---|---|
-| `apps/dock` | El dock nativo de Windows |
-| `apps/settings` | La app de Ajustes (Tauri) |
-| `crates/muelle-core` | Lógica de disposición y animación, independiente de la plataforma |
-| `crates/muelle-shell` | Integración con el shell de Windows |
-| `crates/muelle-config` | Ajustes compartidos y su guardado |
-| `muelle/` | La web (Astro) |
+- `dock.json` — Diseño del Dock, ubicación, colores al ocultarse y posición de widgets
+- `menubar.json` — Dimensiones, tipografía, iconos del lado derecho y paso de volumen
+- `start.json` — Menú Inicio, límites de fijados, categorías y menú contextual
+- `calendar.json` — Secciones del Centro de notificaciones y calendario, inicio de semana y tema
+- `control_center.json` — Diseño y mosaicos del Centro de control
+- `alt_tab.json` / `win_tab.json` — Aspecto y comportamiento de los cambiadores personalizados
+- `accessories.json` — Preferencias del panel de batería de accesorios
 
-## Privacidad
+---
 
-Muelle no recoge datos, no tiene telemetría y nunca envía nada al proyecto. Hace
-dos tipos de conexión de red, ambas opcionales:
+## 🗂️ Estructura del proyecto
 
-- **Actualizaciones:** Ajustes pregunta a GitHub Releases si hay una versión
-  nueva al abrirse y, una vez al día, un par de minutos después de encender el
-  ordenador, Muelle hace lo mismo en segundo plano e instala lo que encuentre
-  (el dock en sí nunca usa la red). La instalación se desactiva en Ajustes →
-  Sistema → *Instalar actualizaciones automáticamente*, y todo con *Buscar
-  actualizaciones automáticamente*.
-- **Uso de proveedores de IA:** mientras un cliente compatible está abierto,
-  Muelle reutiliza su sesión local para consultar los límites disponibles de
-  su proveedor cada cinco minutos mientras está visible, o al pulsar Actualizar.
-  Gemini CLI y Antigravity pueden mostrar por separado las cuotas de Gemini Pro
-  y Flash; Antigravity se consulta mediante su servicio local. Las credenciales
-  permanecen en memoria; Muelle no las guarda. Para Z.ai Coding Plan, Muelle
-  lee la clave del `auth.json` local de OpenCode o de `ZAI_API_KEY` /
-  `ZHIPU_API_KEY` y la envía al servicio de cuotas de Z.ai. Desactiva las
-  consultas en Ajustes → Barra superior → *Mostrar uso de proveedores de IA*.
-- **Notificaciones:** el contenido y los avisos de las notificaciones se procesan exclusivamente en la memoria local de tu equipo; nunca se escriben en disco, ni se guardan en registros ni se transmiten por la red.
+| Ruta | Propósito |
+| :--- | :--- |
+| `apps/dock` | Binario nativo de Windows (Dock, Barra superior, Menú Inicio, Centro de control, Notificaciones, Cambiadores) |
+| `apps/settings` | Aplicación de Ajustes en Tauri + React |
+| `crates/muelle-core` | Lógica de diseño, ampliación, lista de apps y animaciones independiente de la plataforma |
+| `crates/muelle-shell` | Integración con Windows (Win32, COM, DWM, UIA, hooks, lanzador, caché de iconos, mezclador de audio) |
+| `crates/muelle-config` | Esquema de configuración compartida, archivos por superficie e historial de uso |
+| `assets/brand` | Logotipos e iconos de Kirlo |
+| `packaging/winget` | Plantillas y manifiestos de WinGet para `NoramuAIO.Kirlo` |
+| `scripts` | Scripts de compilación, empaquetado NSIS y automatización de WinGet |
 
-Detalles: [muelle.crafter.run/privacy](https://muelle.crafter.run/privacy).
+---
+
+## 🔒 Privacidad
+
+Kirlo **no recopila telemetría** ni envía datos a servidores de Kirlo o Muelle. Todas las funciones de red son opcionales y pueden desactivarse en Ajustes:
+
+- **Uso de proveedores de IA:** Consulta únicamente las sesiones locales de las herramientas de IA que ya utilizas. Las credenciales permanecen en memoria y nunca se almacenan.
+- **Clima:** Envía coordenadas aproximadas o una ciudad buscada manualmente a [Open-Meteo](https://open-meteo.com/) (búsqueda con [GeoNames](https://www.geonames.org/), CC BY 4.0) y usa [BigDataCloud](https://www.bigdatacloud.com/docs/free-api/free-reverse-geocode-to-city-api) solo con permiso de ubicación de Windows para resolver el nombre de la ciudad.
+- **Actualizaciones:** La comprobación automática puede desactivarse en **Ajustes → Sistema**.
+
+---
+
+## 🙏 Créditos y licencia
+
+- **Base original:** Fork independiente de **[Muelle](https://github.com/crafter-station/Muelle)** por **[crafter-station](https://github.com/crafter-station)** y todos sus colaboradores. Muchas gracias al equipo de Muelle por construir la arquitectura nativa original del dock, el efecto Genio y las bibliotecas base.
+- **Iconos del clima:** Iconos vectoriales por **[Bas Milius — Meteocons](https://github.com/basmilius/weather-icons)** (Licencia MIT).
+- **Licencia:** Distribuido bajo la **[Licencia MIT](LICENSE)**, al igual que Muelle.

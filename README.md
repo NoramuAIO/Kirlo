@@ -11,6 +11,8 @@
 [![Fork of Muelle](https://img.shields.io/badge/Fork%20of-crafter--station%2FMuelle-6e5494?style=flat-square&logo=github)](https://github.com/crafter-station/Muelle)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2ea44f?style=flat-square)](LICENSE)
 
+**English** · [Español](README.es.md) · [Français](README.fr.md)
+
 [Features](#-whats-new-in-kirlo) · [Core Dock & Menu Bar](#-core-dock--menu-bar-features) · [Install](#-install) · [Build from Source](#-build-from-source) · [Live Configs](#-live-per-surface-configuration) · [Privacy](#-privacy) · [Credits](#-credits--license)
 
 </div>
@@ -56,10 +58,27 @@ Inherited and refined from **[Muelle](https://github.com/crafter-station/Muelle)
 
 ## 📦 Install
 
-1. Download the latest **`Kirlo_*_x64-setup.exe`** installer from [Releases](https://github.com/NoramuAIO/Kirlo/releases) (or build it locally with `.\scripts\build-installer.ps1`).
+### Direct Installer (Recommended)
+
+1. Download the latest **`Kirlo_1.0.0_x64-setup.exe`** (or **`Kirlo-Setup.exe`**) from [Releases](https://github.com/NoramuAIO/Kirlo/releases) (or build it locally with `.\scripts\build-installer.ps1`).
 2. Run the installer on **Windows 10 (version 1903 or later)** or **Windows 11 (64-bit)**. It installs per-user without requiring administrator privileges.
 3. Because community builds are unsigned, Windows SmartScreen may show a warning — choose **More info → Run anyway**.
 4. Launch **Kirlo** from the Start menu and right-click the Dock or Menu Bar to open **Settings**.
+
+### WinGet Manifests
+
+Validated WinGet manifests for `NoramuAIO.Kirlo` are included under `packaging/winget/manifests/n/NoramuAIO/Kirlo/`:
+
+```powershell
+# Install directly from the local manifest directory (requires winget local manifest setting enabled)
+winget install --manifest packaging/winget/manifests/n/NoramuAIO/Kirlo/1.0.0
+```
+
+Once submitted and indexed in `microsoft/winget-pkgs`, Kirlo can also be installed directly with:
+
+```powershell
+winget install NoramuAIO.Kirlo
+```
 
 > **Tip for elevated fullscreen games:** If you play games that run as Administrator (such as anti-cheat titles) and want the `Win` key to always open Kirlo's Start Menu over them, enable **Settings → System → Run as administrator**.
 

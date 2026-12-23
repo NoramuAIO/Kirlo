@@ -3,9 +3,11 @@
 $ErrorActionPreference = 'Stop'
 $prepare = Join-Path $PSScriptRoot 'New-WingetManifest.ps1'
 $submit = Join-Path $PSScriptRoot 'Submit-WingetManifest.ps1'
-$root = Join-Path ([IO.Path]::GetTempPath()) "muelle-winget-test-$([guid]::NewGuid())"
-$bytes = [Text.Encoding]::UTF8.GetBytes('Muelle installer fixture')
-$hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+$root = Join-Path ([IO.Path]::GetTempPath()) "kirlo-winget-test-$([guid]::NewGuid())"
+$bytes = [Text.Encoding]::UTF8.GetBytes('Kirlo installer fixture')
+$sha = [Security.Cryptography.SHA256]::Create()
+$hash = ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '')
+$sha.Dispose()
 $savedToken = $env:WINGET_CREATE_GITHUB_TOKEN
 $savedSummary = $env:GITHUB_STEP_SUMMARY
 $savedExitCode = $global:LASTEXITCODE
@@ -13,23 +15,23 @@ $state = @{}
 $state.downloads = 0
 $state.apiCalls = 0
 $state.validationExit = 0
-$state.productVersion = '0.1.16'
+$state.productVersion = '1.0.0'
 $state.signatureStatus = 'NotSigned'
 $state.certificateThumbprint = ''
 $state.catalog = $null
 $state.openPrs = @()
 $state.fixture = [pscustomobject]@{
-    tag_name = 'v0.1.16'; draft = $false; prerelease = $false
-    published_at = '2026-11-20T00:56:52Z'
+    tag_name = 'v1.0.0'; draft = $false; prerelease = $false
+    published_at = '2026-12-23T12:00:00Z'
     assets = @([pscustomobject]@{
-        name = 'Muelle_0.1.16_x64-setup.exe'; size = $bytes.Length; digest = "sha256:$hash"
-        browser_download_url = 'https://github.com/crafter-station/Muelle/releases/download/v0.1.16/Muelle_0.1.16_x64-setup.exe'
+        name = 'Kirlo_1.0.0_x64-setup.exe'; size = $bytes.Length; digest = "sha256:$hash"
+        browser_download_url = 'https://github.com/NoramuAIO/Kirlo/releases/download/v1.0.0/Kirlo_1.0.0_x64-setup.exe'
     })
 }
 function Invoke-RestMethod {
     param($Uri, $Headers, $TimeoutSec)
     $state.apiCalls++
-    if ($Uri -like 'https://api.github.com/repos/crafter-station/Muelle/releases/*') { return $state.fixture }
+    if ($Uri -like 'https://api.github.com/repos/NoramuAIO/Kirlo/releases/*') { return $state.fixture }
     if ($Uri -like 'https://api.github.com/repos/microsoft/winget-pkgs/contents/*') { return $state.catalog }
     if ($Uri -like 'https://api.github.com/search/issues?*') { return @{ items = $state.openPrs } }
     throw "Unexpected test API call: $Uri"
@@ -43,7 +45,7 @@ function Get-Item {
     param($LiteralPath)
     [pscustomobject]@{
         Length = $bytes.Length
-        VersionInfo = @{ ProductVersion = $state.productVersion; ProductName = 'Muelle' }
+        VersionInfo = @{ ProductVersion = $state.productVersion; ProductName = 'Kirlo' }
     }
 }
 function Get-AuthenticodeSignature {
@@ -77,13 +79,13 @@ try {
         $null = [Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors)
         if ($errors) { throw ($errors | Out-String) }
     }
-    $manifest = & $prepare -Tag v0.1.16 -OutputRoot $root
-    if ($manifest.Version -ne '0.1.16' -or $manifest.Sha256 -ne $hash -or
-        @(Get-ChildItem -LiteralPath $manifest.Directory -Filter '*.yaml').Count -ne 4) {
-        throw 'The valid release did not produce exactly four manifests with the computed hash.'
+    $manifest = & $prepare -Tag v1.0.0 -OutputRoot $root
+    if ($manifest.Version -ne '1.0.0' -or $manifest.Sha256 -ne $hash -or
+        @(Get-ChildItem -LiteralPath $manifest.Directory -Filter '*.yaml').Count -ne 6) {
+        throw 'The valid release did not produce exactly six manifests with the computed hash.'
     }
-    Write-Host 'PASS: stable published release generates four manifests'
-    $installerText = Get-Content -LiteralPath (Join-Path $manifest.Directory 'CrafterStation.Muelle.installer.yaml') -Raw
+    Write-Host 'PASS: stable published release generates six manifests (version, installer, en-US, es-MX, fr-FR, tr-TR)'
+    $installerText = Get-Content -LiteralPath (Join-Path $manifest.Directory 'NoramuAIO.Kirlo.installer.yaml') -Raw
     if ($installerText -notmatch '(?m)^  Silent: /S\s*$' -or
         $installerText -notmatch '(?m)^  SilentWithProgress: /S\s*$' -or
         $installerText -match '(?m)^  SilentWithProgress: /P\s*$') {
@@ -94,19 +96,19 @@ try {
         throw 'The generated manifest must declare the dock CRT and settings WebView2 prerequisites.'
     }
     Write-Host 'PASS: unattended modes and clean-machine runtime dependencies are declared'
-    Assert-Rejected 'tag injection' { & $prepare -Tag 'v0.1.16; whoami' -OutputRoot $root } 'Tag must be*'
+    Assert-Rejected 'tag injection' { & $prepare -Tag 'v1.0.0; whoami' -OutputRoot $root } 'Tag must be*'
     $state.fixture.prerelease = $true
     Assert-Rejected 'prerelease' { & $prepare -OutputRoot $root } 'Only published stable releases*'
     $state.fixture.prerelease = $false
-    $state.fixture.assets[0].browser_download_url = 'https://example.invalid/Muelle-Setup.exe'
+    $state.fixture.assets[0].browser_download_url = 'https://example.invalid/Kirlo-Setup.exe'
     Assert-Rejected 'unversioned or foreign installer URL' { & $prepare -OutputRoot $root } '*exactly one versioned installer*'
-    $state.fixture.assets[0].browser_download_url = 'https://github.com/crafter-station/Muelle/releases/download/v0.1.16/Muelle_0.1.16_x64-setup.exe'
+    $state.fixture.assets[0].browser_download_url = 'https://github.com/NoramuAIO/Kirlo/releases/download/v1.0.0/Kirlo_1.0.0_x64-setup.exe'
     $state.fixture.assets[0].digest = 'sha256:BAD'
     Assert-Rejected 'altered asset digest' { & $prepare -OutputRoot $root } '*SHA-256 differs*'
     $state.fixture.assets[0].digest = "sha256:$hash"
-    $state.productVersion = '0.1.15'
+    $state.productVersion = '0.9.0'
     Assert-Rejected 'mismatched installer version' { & $prepare -OutputRoot $root } '*product/version metadata*'
-    $state.productVersion = '0.1.16'
+    $state.productVersion = '1.0.0'
     $state.signatureStatus = 'HashMismatch'
     Assert-Rejected 'invalid Authenticode' { & $prepare -OutputRoot $root } '*invalid or test Authenticode*'
     $state.signatureStatus = 'Valid'
@@ -132,11 +134,11 @@ try {
     $state.catalog = @{ content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('InstallerSha256: DIFFERENT')) }
     Assert-Rejected 'replacing a published hash' { & $submit -ManifestDirectory $manifest.Directory } '*different hash*'
     $state.catalog = $null
-    $state.openPrs = @(@{ title = 'New package: CrafterStation.Muelle.Beta version 0.1.16'; html_url = 'https://example.invalid/wrong-package' })
+    $state.openPrs = @(@{ title = 'New package: NoramuAIO.Kirlo.Beta version 1.0.0'; html_url = 'https://example.invalid/wrong-package' })
     Assert-Rejected 'other package is not treated as our PR' { & $submit -ManifestDirectory $manifest.Directory } 'WINGET_TOKEN is missing*'
-    $state.openPrs = @(@{ title = 'New version: CrafterStation.Muelle version 0.1.160'; html_url = 'https://example.invalid/wrong-version' })
+    $state.openPrs = @(@{ title = 'New version: NoramuAIO.Kirlo version 1.0.00'; html_url = 'https://example.invalid/wrong-version' })
     Assert-Rejected 'other version is not treated as our PR' { & $submit -ManifestDirectory $manifest.Directory } 'WINGET_TOKEN is missing*'
-    $state.openPrs = @(@{ title = 'New package: CrafterStation.Muelle version 0.1.16'; html_url = 'https://example.invalid/test-pr' })
+    $state.openPrs = @(@{ title = 'New package: NoramuAIO.Kirlo version 1.0.0'; html_url = 'https://example.invalid/test-pr' })
     & $submit -ManifestDirectory $manifest.Directory
     if ($state.downloads -ne $beforeSubmit) { throw 'A duplicate/missing-token case downloaded a submission executable.' }
     Write-Host 'PASS: open PR is not duplicated; submission never executes a tool without a token'
@@ -147,6 +149,6 @@ try {
     # Check the absolute target before recursively removing the test directory.
     $resolved = [IO.Path]::GetFullPath($root)
     if (-not $resolved.StartsWith([IO.Path]::GetTempPath(), [StringComparison]::OrdinalIgnoreCase) -or
-        -not [IO.Path]::GetFileName($resolved).StartsWith('muelle-winget-test-')) { throw 'Unsafe test cleanup path' }
+        -not [IO.Path]::GetFileName($resolved).StartsWith('kirlo-winget-test-')) { throw 'Unsafe test cleanup path' }
     if (Test-Path -LiteralPath $resolved) { Remove-Item -LiteralPath $resolved -Recurse -Force }
 }
