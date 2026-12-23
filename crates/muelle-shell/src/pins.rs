@@ -716,11 +716,116 @@ fn link_needs_shortcut(info: &LinkInfo) -> bool {
     default_parent.is_none_or(|p| !p.eq_ignore_ascii_case(expanded.trim_end_matches('\\')))
 }
 
+/// Generic Windows/runtime host binaries that many unrelated Start Menu
+/// shortcuts target with task-specific arguments (e.g. `cmd.exe /k ...`,
+/// `explorer.exe "C:\...\Windows Kits"`, `python.exe -m pydoc -b`).
+fn is_shared_host_executable(path: &str) -> bool {
+    Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| {
+            [
+                "cmd.exe",
+                "powershell.exe",
+                "pwsh.exe",
+                "explorer.exe",
+                "control.exe",
+                "python.exe",
+                "pythonw.exe",
+                "java.exe",
+                "javaw.exe",
+                "wscript.exe",
+                "cscript.exe",
+                "msiexec.exe",
+                "rundll32.exe",
+                "mmc.exe",
+                "mshta.exe",
+                "conhost.exe",
+                "wt.exe",
+            ]
+            .iter()
+            .any(|host| name.eq_ignore_ascii_case(host))
+        })
+}
+
+/// Secondary maintenance/safe-mode/reset shortcuts (e.g. VLC's
+/// `--reset-config --reset-plugins-cache vlc://quit`, REAPER's `-resetconfig`,
+/// Winamp's `/SAFE=1`) that must never be picked as an app's default launch.
+fn is_utility_or_reset_shortcut(link: &Path, arguments: &str) -> bool {
+    let args = arguments.to_ascii_lowercase();
+    if [
+        "vlc://quit",
+        "--reset",
+        "-reset",
+        "/reset",
+        "/safe",
+        "--safe-mode",
+        "-safe-mode",
+        "uninstall",
+        "/x ",
+        "/u ",
+    ]
+    .iter()
+    .any(|needle| args.contains(needle))
+    {
+        return true;
+    }
+    let stem = link
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    [
+        "reset ",
+        "reset-",
+        "safe mode",
+        "uninstall",
+        "remove ",
+        "skinned",
+        "repair",
+    ]
+    .iter()
+    .any(|needle| stem.contains(needle))
+}
+
+/// Selects an appropriate Start Menu shortcut for a bare `.exe` launch, if any:
+/// - If any plain (argument-free) shortcut exists for the same `.exe` (e.g.
+///   `VLC media player.lnk` alongside `VLC media player - reset preferences...lnk`,
+///   or `REAPER (x64).lnk` alongside `-resetconfig`), never pick a secondary
+///   shortcut with arguments; return the plain shortcut only if it carries a
+///   custom `WorkingDirectory`, otherwise `None` (launch the `.exe` directly).
+/// - Only when there is a single non-utility shortcut targeting the `.exe`
+///   (e.g. `CapCut.lnk --src3` or `Discord.lnk --processStart Discord.exe`)
+///   does that shortcut supply default launch arguments.
+fn pick_start_menu_launch_shortcut(candidates: &[(PathBuf, LinkInfo)]) -> Option<String> {
+    if candidates.is_empty() {
+        return None;
+    }
+    let plain: Vec<&(PathBuf, LinkInfo)> = candidates
+        .iter()
+        .filter(|(_, info)| info.arguments.is_empty())
+        .collect();
+    if !plain.is_empty() {
+        return plain
+            .into_iter()
+            .find(|(_, info)| link_needs_shortcut(info))
+            .map(|(path, _)| path.to_string_lossy().into_owned());
+    }
+    let eligible: Vec<&(PathBuf, LinkInfo)> = candidates
+        .iter()
+        .filter(|(path, info)| !is_utility_or_reset_shortcut(path, &info.arguments))
+        .collect();
+    if eligible.len() == 1 && link_needs_shortcut(&eligible[0].1) {
+        return Some(eligible[0].0.to_string_lossy().into_owned());
+    }
+    None
+}
+
 /// The shortcut to open `id` with, when one carries more than the program:
-/// `wscript.exe "script.vbs"`, a browser profile, a web app, or a custom
-/// `WorkingDirectory` (e.g. OBS Studio, Epic Games Launcher). Searched among
-/// Muelle's kept shortcuts, taskbar pins, and Start Menu Programs folders,
-/// only when the app is opened, never on the dock's thread.
+/// `wscript.exe "script.vbs"`, a custom `WorkingDirectory`, or a unique launcher
+/// argument (e.g. `CapCut.lnk --src3`). Searched among Muelle's kept shortcuts,
+/// taskbar pins, and (conservatively) Start Menu Programs folders, only when
+/// the app is opened, never on the dock's thread.
 ///
 /// Requires COM to be initialized on the calling thread.
 #[must_use]
@@ -733,28 +838,53 @@ pub fn launch_target(id: &str) -> Option<String> {
         return None;
     }
     let norm_id = normalize_id(id);
-    let mut links = Vec::new();
+    let mut user_links = Vec::new();
     for folder in [kept_folder(), taskbar_folder()].into_iter().flatten() {
-        collect_shortcuts(&folder, 0, &mut links);
+        collect_shortcuts(&folder, 0, &mut user_links);
     }
-    for folder in start_menu_folders() {
-        collect_shortcuts(&folder, 4, &mut links);
-    }
-    links
-        .into_iter()
-        .find(|link| {
-            read_link_full(link).is_some_and(|info| {
-                !is_web_app_shortcut(link, &info)
-                    && link_needs_shortcut(&info)
-                    && info.target.as_deref().is_some_and(|target| {
-                        normalize_id(target) == norm_id
-                            && link_app_id(link)
-                                .as_deref()
-                                .is_none_or(|aumid| !is_separate_app(aumid, target))
-                    })
-            })
+    if let Some(found) = user_links.into_iter().find(|link| {
+        read_link_full(link).is_some_and(|info| {
+            !is_web_app_shortcut(link, &info)
+                && !is_utility_or_reset_shortcut(link, &info.arguments)
+                && link_needs_shortcut(&info)
+                && info.target.as_deref().is_some_and(|target| {
+                    normalize_id(target) == norm_id
+                        && link_app_id(link)
+                            .as_deref()
+                            .is_none_or(|aumid| !is_separate_app(aumid, target))
+                })
         })
-        .map(|link| link.to_string_lossy().into_owned())
+    }) {
+        return Some(found.to_string_lossy().into_owned());
+    }
+    if is_shared_host_executable(&norm_id) {
+        return None;
+    }
+    let mut menu_links = Vec::new();
+    for folder in start_menu_folders() {
+        collect_shortcuts(&folder, 4, &mut menu_links);
+    }
+    let candidates: Vec<(PathBuf, LinkInfo)> = menu_links
+        .into_iter()
+        .filter_map(|link| {
+            let info = read_link_full(&link)?;
+            if is_web_app_shortcut(&link, &info) {
+                return None;
+            }
+            let target = info.target.as_deref()?;
+            if normalize_id(target) != norm_id {
+                return None;
+            }
+            if link_app_id(&link)
+                .as_deref()
+                .is_some_and(|aumid| is_separate_app(aumid, target))
+            {
+                return None;
+            }
+            Some((link, info))
+        })
+        .collect();
+    pick_start_menu_launch_shortcut(&candidates)
 }
 
 /// Any shortcut, kept by Muelle or pinned to the Windows taskbar, that opens
@@ -1339,5 +1469,64 @@ mod tests {
         ] {
             assert_eq!(launch_target(browser), None);
         }
+    }
+
+    #[test]
+    fn start_menu_launch_picker_ignores_vlc_reset_and_safe_mode_shortcuts() {
+        let vlc = r"C:\Program Files\VideoLAN\VLC\vlc.exe";
+        let vlc_candidates = vec![
+            (
+                PathBuf::from(
+                    r"C:\ProgramData\VideoLAN\VLC media player - reset preferences and cache files.lnk",
+                ),
+                LinkInfo {
+                    target: Some(vlc.into()),
+                    arguments: "--reset-config --reset-plugins-cache vlc://quit".into(),
+                    working_dir: Some(r"C:\Program Files\VideoLAN\VLC".into()),
+                    icon_location: None,
+                },
+            ),
+            (
+                PathBuf::from(r"C:\ProgramData\VideoLAN\VLC media player skinned.lnk"),
+                LinkInfo {
+                    target: Some(vlc.into()),
+                    arguments: "-Iskins".into(),
+                    working_dir: Some(r"C:\Program Files\VideoLAN\VLC".into()),
+                    icon_location: None,
+                },
+            ),
+            (
+                PathBuf::from(r"C:\ProgramData\VideoLAN\VLC media player.lnk"),
+                LinkInfo {
+                    target: Some(vlc.into()),
+                    arguments: String::new(),
+                    working_dir: Some(r"C:\Program Files\VideoLAN\VLC".into()),
+                    icon_location: None,
+                },
+            ),
+        ];
+        assert_eq!(pick_start_menu_launch_shortcut(&vlc_candidates), None);
+
+        // Even if only a reset/safe-mode shortcut existed, never auto-run it.
+        assert_eq!(pick_start_menu_launch_shortcut(&vlc_candidates[..1]), None);
+
+        // A single legitimate launcher shortcut (e.g. CapCut --src3) still works.
+        let capcut = vec![(
+            PathBuf::from(r"C:\Start\CapCut.lnk"),
+            LinkInfo {
+                target: Some(r"C:\Apps\CapCut\CapCut.exe".into()),
+                arguments: "--src3".into(),
+                working_dir: None,
+                icon_location: None,
+            },
+        )];
+        assert_eq!(
+            pick_start_menu_launch_shortcut(&capcut),
+            Some(r"C:\Start\CapCut.lnk".into())
+        );
+
+        // Shared host binaries never pick arbitrary Start Menu shortcuts.
+        assert!(is_shared_host_executable(r"c:\windows\explorer.exe"));
+        assert!(is_shared_host_executable(r"c:\windows\system32\cmd.exe"));
     }
 }
