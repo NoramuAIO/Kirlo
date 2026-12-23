@@ -22,7 +22,7 @@ if ($set -lt 0 -or $verify -le $set -or $delete -le $verify) {
     throw 'Verify GETSTATE after SETSTATE, before deleting the saved preference.'
 }
 $cleanup = $hooks.Substring($hooks.IndexOf('!macro NSIS_HOOK_POSTUNINSTALL'))
-if ($cleanup -notmatch '(?s)\$MuelleTaskbarRestored = 1\s+RmDir /r "\$LOCALAPPDATA\\Muelle"\s+\$\{EndIf\}') {
+if ($cleanup -notmatch '(?s)\$MuelleTaskbarRestored = 1\s+RmDir /r "\$LOCALAPPDATA\\Kirlo"\s+RmDir /r "\$LOCALAPPDATA\\Muelle"\s+\$\{EndIf\}') {
     throw 'Recovery directory cleanup must require confirmed restoration.'
 }
 if ($restore -notmatch '\$3 != \$6' -or $restore -notmatch '\$6 != "0"' -or
