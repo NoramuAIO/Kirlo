@@ -126,7 +126,13 @@ fn shell_execute(verb: PCWSTR, id: &str, arguments: Option<&str>) -> Result<(), 
     {
         return Ok(());
     }
-    let target = canonical_program_path(raw_target);
+    let fallback_shortcut = (profile.is_none()
+        && arguments.is_none()
+        && crate::pins::strip_apps_folder(raw_target)
+            .is_some_and(crate::browser_profiles::is_web_app_aumid))
+    .then(|| crate::pins::kept_shortcut_for(raw_target))
+    .flatten();
+    let target = canonical_program_path(fallback_shortcut.as_deref().unwrap_or(raw_target));
     let file = HSTRING::from(target.as_ref());
     let arguments = profile_arguments
         .as_deref()

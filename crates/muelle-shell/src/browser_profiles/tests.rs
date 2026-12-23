@@ -12,9 +12,26 @@ fn installed_web_app_arguments_are_distinct_from_profiles_and_url_text() {
         format!(
             "--app-id={app} --profile-directory=Default --app-launch-source=4 --source-shortcut-location=desktop"
         ),
+        "--profile-directory=Default --app=https://music.youtube.com/".to_owned(),
+        "--app=https://web.whatsapp.com".to_owned(),
     ] {
         assert!(web_app_arguments(&arguments), "rejected {arguments}");
     }
+    assert!(is_web_app_aumid("Chrome._crx_abcdefghijklmnop"));
+    assert!(is_web_app_aumid("Brave._crx_abcdefghijklmnop"));
+    assert!(is_web_app_aumid("MSEdge._crx_abcdefghijklmnop"));
+    assert!(!is_web_app_aumid("Chrome"));
+    assert!(!is_web_app_aumid("Brave"));
+    assert!(!is_web_app_aumid("MSEdge"));
+    assert!(is_browser_proxy(
+        r"C:\Program Files\Google\Chrome\Application\chrome_proxy.exe"
+    ));
+    assert!(is_browser_executable(
+        r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"
+    ));
+    assert!(is_browser_executable(
+        r"C:\Program Files\Mozilla Firefox\firefox.exe"
+    ));
     for arguments in [
         "--profile-directory=Default".to_owned(),
         format!("https://example.com/?--app-id={app}"),

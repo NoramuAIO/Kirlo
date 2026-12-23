@@ -580,6 +580,11 @@ impl App {
             .filter(|window| !window.minimized)
             .map(|window| window.hwnd)
             .collect();
+        let prev_window_ids: std::collections::HashMap<isize, String> = self
+            .windows
+            .iter()
+            .map(|w| (w.hwnd, w.app_id.clone()))
+            .collect();
         let attention_changed = self.read_windows();
         self.sync_preview()?;
         let windows = &self.windows;
@@ -620,11 +625,16 @@ impl App {
             | self
                 .roster
                 .sync(self.windows.iter().map(|window| window.app_id.as_str()));
-        // A window first seen before its profile properties were ready must
+        // A window first seen before its profile or PWA properties were ready must
         // not leave a second, generic browser icon in the recent-app section.
         for window in &self.windows {
             if let Some(profile) = muelle_shell::browser_profiles::Profile::parse(&window.app_id) {
                 changed |= self.roster.forget_recent(&profile.executable);
+            } else if let Some(prev_id) = prev_window_ids.get(&window.hwnd)
+                && prev_id != &window.app_id
+                && muelle_shell::browser_profiles::is_browser_executable(prev_id)
+            {
+                changed |= self.roster.forget_recent(prev_id);
             }
         }
         if !self.config.pin_explorer {

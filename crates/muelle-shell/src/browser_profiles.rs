@@ -88,8 +88,39 @@ pub fn browser_name(executable: &str) -> Option<&'static str> {
         "brave.exe" => Some("Brave"),
         "vivaldi.exe" => Some("Vivaldi"),
         "chromium.exe" => Some("Chromium"),
+        "opera.exe" => Some("Opera"),
+        "thorium.exe" => Some("Thorium"),
+        "arc.exe" => Some("Arc"),
         _ => None,
     }
+}
+
+/// Chromium-family proxy stubs used exclusively by installed PWAs/web-app shortcuts.
+pub(crate) fn is_browser_proxy(executable: &str) -> bool {
+    executable.rsplit(['\\', '/']).next().is_some_and(|name| {
+        [
+            "chrome_proxy.exe",
+            "msedge_proxy.exe",
+            "brave_proxy.exe",
+            "vivaldi_proxy.exe",
+            "chromium_proxy.exe",
+            "opera_proxy.exe",
+        ]
+        .iter()
+        .any(|proxy| name.eq_ignore_ascii_case(proxy))
+    })
+}
+
+/// Whether `executable` is a known desktop browser binary (Chromium, Gecko, or proxy).
+pub fn is_browser_executable(executable: &str) -> bool {
+    browser_name(executable).is_some() || is_gecko(executable) || is_browser_proxy(executable)
+}
+
+/// Whether `aumid` is a Chromium-family PWA AppUserModelID (e.g. `Chrome._crx_...`,
+/// `Brave._crx_...`, `MSEdge._crx_...`, `Vivaldi._crx_...`, `Opera._crx_...`).
+pub fn is_web_app_aumid(aumid: &str) -> bool {
+    let lower = aumid.to_ascii_lowercase();
+    lower.contains("._crx_")
 }
 
 pub fn program(id: &str) -> Option<Cow<'_, str>> {
@@ -132,7 +163,8 @@ pub(crate) fn taskbar_tab_arguments(arguments: &str) -> bool {
     })
 }
 
-/// Identifies an installed Chromium app's shortcut, without replaying any args.
+/// Identifies an installed Chromium app's shortcut (`--app-id=<32 a-p>` or `--app=<url>`),
+/// without replaying any args.
 pub(crate) fn web_app_arguments(arguments: &str) -> bool {
     if arguments.len() > MAX_TEXT - 8 {
         return false;
@@ -140,23 +172,28 @@ pub(crate) fn web_app_arguments(arguments: &str) -> bool {
     let Some(args) = command_line(&format!("browser {arguments}")) else {
         return false;
     };
-    let mut found = false;
-    for value in args
-        .iter()
-        .skip(1)
-        .filter_map(|arg| arg.strip_prefix("--app-id="))
-    {
-        if found
-            || value.len() != 32
-            || !value
-                .bytes()
-                .all(|byte| (b'a'..=b'p').contains(&byte.to_ascii_lowercase()))
-        {
-            return false;
+    let mut found_id = false;
+    let mut found_url = false;
+    for arg in args.iter().skip(1) {
+        if let Some(value) = arg.strip_prefix("--app-id=") {
+            if found_id
+                || value.len() != 32
+                || !value
+                    .bytes()
+                    .all(|byte| (b'a'..=b'p').contains(&byte.to_ascii_lowercase()))
+            {
+                return false;
+            }
+            found_id = true;
+        } else if let Some(value) = arg.strip_prefix("--app=") {
+            let trimmed = value.trim();
+            if found_url || trimmed.is_empty() || !trimmed.contains("://") {
+                return false;
+            }
+            found_url = true;
         }
-        found = true;
     }
-    found
+    found_id || found_url
 }
 
 impl Profile {
@@ -338,13 +375,59 @@ pub(crate) fn window_id(hwnd: HWND, executable: &str) -> Option<String> {
 /// browser focus changes read public window properties, never shell shortcuts.
 pub(crate) fn window_web_app(hwnd: HWND) -> bool {
     // SAFETY: Read-only property of the supplied window; no browser messages.
-    let command = unsafe {
-        let Ok(store) = SHGetPropertyStoreForWindow::<IPropertyStore>(hwnd) else {
-            return false;
-        };
-        store.GetValue(&PKEY_AppUserModel_RelaunchCommand).ok()
+    let Ok(store) = (unsafe { SHGetPropertyStoreForWindow::<IPropertyStore>(hwnd) }) else {
+        return false;
     };
+    let aumid = unsafe { store.GetValue(&PKEY_AppUserModel_ID).ok() }.map(|v| v.to_string());
+    if aumid.as_deref().is_some_and(is_web_app_aumid) {
+        return true;
+    }
+    let command = unsafe { store.GetValue(&PKEY_AppUserModel_RelaunchCommand).ok() };
     command.is_some_and(|command| web_app_arguments(&command.to_string()))
+}
+
+/// Resolves a running browser PWA/web-app window's own `shell:AppsFolder\<AUMID>`
+/// identity directly from its public window property store and caches its live
+/// relaunch display name and icon so the PWA never collapses into its host browser.
+pub(crate) fn window_web_app_identity(hwnd: HWND, executable: &str) -> Option<String> {
+    if !is_browser_executable(executable) {
+        return None;
+    }
+    // SAFETY: Read-only property store for the supplied top-level window.
+    let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(hwnd).ok()? };
+    let read = |key: &PROPERTYKEY| {
+        // SAFETY: Store owns the value until copied to a Rust string.
+        let value = unsafe { store.GetValue(key).ok()? }.to_string();
+        (!value.is_empty() && value.len() <= MAX_TEXT).then_some(value)
+    };
+    let aumid = read(&PKEY_AppUserModel_ID)?;
+    let command = read(&PKEY_AppUserModel_RelaunchCommand);
+    let is_pwa = is_web_app_aumid(&aumid)
+        || is_browser_proxy(executable)
+        || command.as_deref().is_some_and(|cmd| {
+            web_app_arguments(cmd) || (is_gecko(executable) && taskbar_tab_arguments(cmd))
+        });
+    if !is_pwa {
+        return None;
+    }
+    let id = format!("{}{aumid}", crate::tracker::APPS_FOLDER);
+    let name = read(&PKEY_AppUserModel_RelaunchDisplayNameResource).unwrap_or_default();
+    let icon = read(&PKEY_AppUserModel_RelaunchIconResource).unwrap_or_default();
+    if !name.is_empty() || !icon.is_empty() {
+        remember(Visual {
+            id: id.clone(),
+            name,
+            icon,
+        });
+    }
+    Some(id)
+}
+
+/// Whether live visual metadata is cached in memory for `id`.
+pub(crate) fn has_live_visual(id: &str) -> bool {
+    metadata()
+        .lock()
+        .is_ok_and(|cache| cache.visuals.contains_key(id))
 }
 
 fn remember(visual: Visual) {

@@ -122,12 +122,37 @@ impl IconCache {
             return Ok(cached);
         }
 
+        let pwa_visual = id
+            .starts_with(crate::tracker::APPS_FOLDER)
+            .then(|| crate::browser_profiles::visual(id, &self.folder))
+            .flatten();
         let icon = match &bin_icon {
             Some((file, index)) => load_icon_at(file, *index, size)?,
-            None => load_icon(&source, size)?,
+            None => match load_icon(&source, size) {
+                Ok(icon) => icon,
+                Err(err) => {
+                    if let Some((file, index)) = pwa_visual
+                        .as_ref()
+                        .and_then(|v| crate::browser_profiles::icon_location(&v.icon))
+                    {
+                        load_icon_at(file, index, size)?
+                    } else {
+                        return Err(err);
+                    }
+                }
+            },
         };
+        let mut name = display_name(&source);
+        if (name.is_empty() || crate::browser_profiles::is_web_app_aumid(&name))
+            && let Some(live_name) = pwa_visual
+                .as_ref()
+                .map(|v| crate::browser_profiles::display_name(&v.name))
+                .filter(|n| !n.is_empty())
+        {
+            name = live_name;
+        }
         let visual = AppVisual {
-            name: display_name(&source),
+            name,
             icon,
             unbadged: None,
             avatar: None,

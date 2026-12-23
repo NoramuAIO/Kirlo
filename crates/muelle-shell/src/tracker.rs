@@ -125,7 +125,22 @@ impl WindowTracker {
             .filter_map(|hwnd| {
                 let key = hwnd.0 as isize;
                 let app_id = match self.app_ids.get(&key) {
-                    Some(id) => id.clone(),
+                    Some(id) => {
+                        // Browser windows (especially Chromium/Edge/Brave PWAs) often
+                        // publish PKEY_AppUserModel_ID / RelaunchCommand shortly after
+                        // becoming visible. Re-check bare browser executables so a PWA
+                        // upgrades to its own identity immediately instead of sticking
+                        // under the host browser icon.
+                        if crate::browser_profiles::is_browser_executable(id)
+                            && let Some(refined) = desktop_window_identity(hwnd, id)
+                            && refined != *id
+                        {
+                            self.app_ids.insert(key, refined.clone());
+                            refined
+                        } else {
+                            id.clone()
+                        }
+                    }
                     // The newly created UWP app has not declared an identifier
                     // yet; do not cache it so the lookup can be retried.
                     None => {
@@ -1626,6 +1641,9 @@ fn desktop_window_identity(hwnd: HWND, program: &str) -> Option<String> {
     if let Some(id) = crate::browser_profiles::window_id(hwnd, program) {
         return Some(id);
     }
+    if let Some(id) = crate::browser_profiles::window_web_app_identity(hwnd, program) {
+        return Some(id);
+    }
     declared_window_identity(hwnd, program)
 }
 
@@ -1634,11 +1652,13 @@ fn focused_browser_identity(hwnd: HWND, program: &str) -> Option<String> {
     if crate::browser_profiles::is_gecko(program) {
         return desktop_window_identity(hwnd, program);
     }
-    crate::browser_profiles::window_id(hwnd, program).or_else(|| {
-        crate::browser_profiles::window_web_app(hwnd)
-            .then(|| declared_window_identity(hwnd, program))
-            .flatten()
-    })
+    crate::browser_profiles::window_id(hwnd, program)
+        .or_else(|| crate::browser_profiles::window_web_app_identity(hwnd, program))
+        .or_else(|| {
+            crate::browser_profiles::window_web_app(hwnd)
+                .then(|| declared_window_identity(hwnd, program))
+                .flatten()
+        })
 }
 
 fn declared_window_identity(hwnd: HWND, program: &str) -> Option<String> {

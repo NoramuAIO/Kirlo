@@ -250,7 +250,12 @@ pub fn canonical_desktop_id(id: &str) -> Option<String> {
         let path = Path::new(id);
         let (target, args) = read_link(path)?;
         let exe = target.filter(|t| is_program(t))?;
-        if args.is_empty() && link_app_id(path).is_none_or(|a| !is_separate_app(&a, &exe)) {
+        if args.is_empty()
+            && !crate::browser_profiles::is_browser_proxy(&exe)
+            && link_app_id(path).is_none_or(|a| {
+                !crate::browser_profiles::is_web_app_aumid(&a) && !is_separate_app(&a, &exe)
+            })
+        {
             return Some(normalize_id(&exe));
         }
         return None;
@@ -262,7 +267,7 @@ pub fn canonical_desktop_id(id: &str) -> Option<String> {
         return Some(normalize_id(&expanded));
     }
     let aumid = strip_apps_folder(id)?;
-    if is_app_user_model_id(aumid) {
+    if is_app_user_model_id(aumid) || crate::browser_profiles::is_web_app_aumid(aumid) {
         return None;
     }
     if aumid.eq_ignore_ascii_case("app.muelle.settings")
@@ -275,6 +280,7 @@ pub fn canonical_desktop_id(id: &str) -> Option<String> {
     }
     if let Some((target, args)) = apps_folder_target(id)
         && is_program(&target)
+        && !crate::browser_profiles::is_browser_proxy(&target)
         && args.is_none()
         && !is_separate_app(aumid, &target)
     {
@@ -347,7 +353,13 @@ fn pinned_item(id: &str) -> Option<String> {
             if crate::browser_profiles::is_profile(id) {
                 shortcut_id(link).as_deref() == Some(id)
             } else {
-                link_target(link).is_some_and(|target| normalize_id(&target) == id)
+                read_link_full(link).is_some_and(|info| {
+                    !is_web_app_shortcut(link, &info)
+                        && info
+                            .target
+                            .as_deref()
+                            .is_some_and(|target| normalize_id(target) == id)
+                })
             }
         })
         .map(|link| link.to_string_lossy().into_owned())
@@ -427,6 +439,14 @@ pub fn app_exists(id: &str) -> bool {
             unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(id), None) }
                 .is_ok();
         if !exists {
+            // PWAs that are not registered in AppsFolder (e.g. desktop-only
+            // shortcuts or `--app=` web apps) still exist while their shortcut
+            // or live window metadata is present.
+            if strip_apps_folder(id).is_some_and(crate::browser_profiles::is_web_app_aumid)
+                && (crate::browser_profiles::has_live_visual(id) || kept_shortcut_for(id).is_some())
+            {
+                return true;
+            }
             return false;
         }
         // Win32 AppsFolder entries can outlive an uninstalled app on disk; verify
@@ -512,6 +532,11 @@ pub fn shortcut_id(link: &Path) -> Option<String> {
 /// Requires COM to be initialized on the calling thread.
 #[must_use]
 pub fn is_separate_app(app_id: &str, program: &str) -> bool {
+    if crate::browser_profiles::is_web_app_aumid(app_id)
+        || crate::browser_profiles::is_browser_proxy(program)
+    {
+        return true;
+    }
     // SAFETY: Resolves only the registered app's existing shell item.
     let item = unsafe {
         SHCreateItemFromParsingName::<_, _, IShellItem2>(
@@ -577,14 +602,34 @@ fn link_app_id(link: &Path) -> Option<String> {
     Some(value.to_string()).filter(|app_id| !app_id.is_empty())
 }
 
+/// Returns `true` when `link` is a browser PWA / web-app shortcut (targeting a
+/// browser proxy, passing `--app-id=` / `--app=` / `-taskbar-tab`, or carrying a
+/// web-app AUMID). Such shortcuts must never hijack launches or metadata for the
+/// host browser itself.
+fn is_web_app_shortcut(link: &Path, info: &LinkInfo) -> bool {
+    crate::browser_profiles::web_app_arguments(&info.arguments)
+        || crate::browser_profiles::taskbar_tab_arguments(&info.arguments)
+        || info
+            .target
+            .as_deref()
+            .is_some_and(crate::browser_profiles::is_browser_proxy)
+        || link_app_id(link)
+            .as_deref()
+            .is_some_and(crate::browser_profiles::is_web_app_aumid)
+}
+
 /// `true` when `link` opens the dock item `id`: the program it targets, or,
 /// for a web app pinned by its identity, the app it names.
 fn opens(link: &Path, id: &str) -> bool {
     match id.strip_prefix(APPS_FOLDER) {
-        Some(app_id) => link_app_id(link).is_some_and(|linked| linked == app_id),
-        None => read_link(link)
-            .and_then(|(target, _)| target)
-            .is_some_and(|target| normalize_id(&target) == id),
+        Some(app_id) => link_app_id(link).is_some_and(|linked| linked.eq_ignore_ascii_case(app_id)),
+        None => read_link_full(link).is_some_and(|info| {
+            !is_web_app_shortcut(link, &info)
+                && info
+                    .target
+                    .as_deref()
+                    .is_some_and(|target| normalize_id(target) == id)
+        }),
     }
 }
 
@@ -683,6 +728,7 @@ pub fn launch_target(id: &str) -> Option<String> {
     if crate::tracker::is_shortcut(id)
         || id.starts_with("shell:")
         || crate::browser_profiles::is_profile(id)
+        || crate::browser_profiles::is_browser_executable(id)
     {
         return None;
     }
@@ -698,11 +744,14 @@ pub fn launch_target(id: &str) -> Option<String> {
         .into_iter()
         .find(|link| {
             read_link_full(link).is_some_and(|info| {
-                link_needs_shortcut(&info)
-                    && info
-                        .target
-                        .as_deref()
-                        .is_some_and(|target| normalize_id(target) == norm_id)
+                !is_web_app_shortcut(link, &info)
+                    && link_needs_shortcut(&info)
+                    && info.target.as_deref().is_some_and(|target| {
+                        normalize_id(target) == norm_id
+                            && link_app_id(link)
+                                .as_deref()
+                                .is_none_or(|aumid| !is_separate_app(aumid, target))
+                    })
             })
         })
         .map(|link| link.to_string_lossy().into_owned())
@@ -729,9 +778,13 @@ pub fn shortcut_for_program(id: &str) -> Option<String> {
         .filter_map(|entry| Some(entry.ok()?.path()))
         .filter(|link| crate::tracker::is_shortcut(&link.to_string_lossy()))
         .find(|link| {
-            read_link(link)
-                .and_then(|(target, _)| target)
-                .is_some_and(|target| normalize_id(&target) == id)
+            read_link_full(link).is_some_and(|info| {
+                !is_web_app_shortcut(link, &info)
+                    && info
+                        .target
+                        .as_deref()
+                        .is_some_and(|target| normalize_id(target) == id)
+            })
         })
         .map(|link| link.to_string_lossy().into_owned())
 }
@@ -739,8 +792,8 @@ pub fn shortcut_for_program(id: &str) -> Option<String> {
 /// The shortcut Muelle keeps for the program `id` (see [`keep_shortcut`]),
 /// which gives its pin its name and icon. Only Muelle's own folder, which
 /// is usually empty: cheap enough for every icon lookup. A web app pinned by
-/// its identity also takes its shortcut on the taskbar, which holds the name
-/// and icon the user gave it.
+/// its identity also takes its shortcut on the taskbar (or Start Menu when
+/// installed as a browser PWA), which holds the name and icon the user gave it.
 ///
 /// Requires COM to be initialized on the calling thread.
 #[must_use]
@@ -755,7 +808,7 @@ pub fn kept_shortcut_for(id: &str) -> Option<String> {
     } else {
         [kept_folder(), None]
     };
-    folders
+    if let Some(found) = folders
         .into_iter()
         .flatten()
         .filter_map(|folder| fs::read_dir(folder).ok())
@@ -763,7 +816,21 @@ pub fn kept_shortcut_for(id: &str) -> Option<String> {
         .filter_map(|entry| Some(entry.ok()?.path()))
         .filter(|link| crate::tracker::is_shortcut(&link.to_string_lossy()))
         .find(|link| opens(link, id))
-        .map(|link| link.to_string_lossy().into_owned())
+    {
+        return Some(found.to_string_lossy().into_owned());
+    }
+    if let Some(aumid) = strip_apps_folder(id)
+        && crate::browser_profiles::is_web_app_aumid(aumid)
+    {
+        let mut links = Vec::new();
+        for folder in start_menu_folders() {
+            collect_shortcuts(&folder, 3, &mut links);
+        }
+        if let Some(found) = links.into_iter().find(|link| opens(link, id)) {
+            return Some(found.to_string_lossy().into_owned());
+        }
+    }
+    None
 }
 
 /// The folder where Muelle keeps its own copy of shortcuts pinned from
@@ -1260,5 +1327,17 @@ mod tests {
         assert!(expanded.starts_with(&windir));
         assert!(expanded.ends_with(r"\System32\%MUELLE_UNSET_TEST_VAR%"));
         assert_eq!(expand_env_vars(r"C:\plain\path"), r"C:\plain\path");
+    }
+
+    #[test]
+    fn launch_target_never_hijacks_browser_executables_with_pwa_shortcuts() {
+        for browser in [
+            r"c:\program files\google\chrome\application\chrome.exe",
+            r"c:\program files\bravesoftware\brave-browser\application\brave.exe",
+            r"c:\program files (x86)\microsoft\edge\application\msedge.exe",
+            r"c:\program files\mozilla firefox\firefox.exe",
+        ] {
+            assert_eq!(launch_target(browser), None);
+        }
     }
 }
