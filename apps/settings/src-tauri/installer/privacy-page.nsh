@@ -60,6 +60,6 @@ FunctionEnd
 
 Function MuelleOpenPrivacyPolicy
   Pop $R0
-  ExecShell "open" "https://muelle.crafter.run/privacy"
+  ExecShell "open" "https://github.com/NoramuAIO/Kirlo#-privacy"
 FunctionEnd
 !endif

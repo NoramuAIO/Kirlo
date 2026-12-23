@@ -15,8 +15,8 @@
 
 </div>
 
-> **Fork Notice:** **Kirlo** is an actively maintained fork of **[Muelle](https://github.com/crafter-station/Muelle)** by **[crafter-station](https://github.com/crafter-station)** (MIT License).
-> It preserves Muelle's native DirectComposition/Direct2D architecture, lightweight footprint, and upstream improvements (including fixes up through Muelle `v0.1.48`–`v0.1.49`), while expanding it into a complete custom Windows shell with its own Start Menu, Control Center, Notification & Focus Center, custom Alt+Tab / Win+Tab switchers, flexible Dock widgets, and an interactive AI Usage dashboard.
+> **Independent Fork Notice:** **Kirlo** is an independent fork of **[Muelle](https://github.com/crafter-station/Muelle)** by **[crafter-station](https://github.com/crafter-station)** (MIT License). It is maintained independently with its own roadmap, branding, and releases, and is not affiliated with or endorsed by upstream Muelle.
+> Kirlo preserves Muelle's native DirectComposition/Direct2D architecture and lightweight footprint (while selectively porting upstream fixes through `v0.1.48`–`v0.1.49`), and expands it into a complete custom Windows shell with its own Start Menu, Control Center, Notification & Focus Center, custom Alt+Tab / Win+Tab switchers, flexible Dock widgets, and an interactive AI Usage dashboard.
 
 ---
 

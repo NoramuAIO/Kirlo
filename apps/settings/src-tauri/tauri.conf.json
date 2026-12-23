@@ -45,7 +45,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIzNEYxOUVEODA3QTI1RDkKUldUWkpYcUE3UmxQSTdLMCtDWW5oT2o2NWVtL0cwUnorMWdsOStGMGlwMmNsNEczS1Nldlo1L0UK",
       "endpoints": [
-        "https://github.com/crafter-station/Muelle/releases/latest/download/latest.json"
+        "https://github.com/NoramuAIO/Kirlo/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"
